@@ -1,0 +1,50 @@
+name: Publish signed Android 2.0.0 packages
+on:
+  push:
+    branches: [publish/android-v2-2.0.0]
+    paths: ['release-parts/complete']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify and publish the two signed packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=android-v2-downloads
+          staging="$RUNNER_TEMP/tchat-apks"
+          mkdir -p "$staging"
+          cat release-parts/reader.[0-9][0-9] > "$staging/TChat-Reader-2.0.0.apk"
+          cat release-parts/stream.[0-9][0-9] > "$staging/TChat-Stream-2.0.0.apk"
+          (
+            cd "$staging"
+            sha256sum --check <<'SUMS'
+          34fad618abac56be4e9b3ddf1ff7fdd87b836494d31355480ae96d160d65d25c  TChat-Reader-2.0.0.apk
+          502409762a4716028248f623dfd6151d63dbfb9ffd572bde8a8d239e5c772e96  TChat-Stream-2.0.0.apk
+          SUMS
+          )
+          git fetch origin "refs/heads/$target"
+          git checkout --detach FETCH_HEAD
+          destination=versions/2.0.0
+          mkdir -p "$destination"
+          for product in Reader Stream; do
+            app=${product,,}
+            file="TChat-$product-2.0.0.apk"
+            digest=$(sha256sum "$staging/$file" | cut -d' ' -f1)
+            bytes=$(stat -c %s "$staging/$file")
+            jq -e --arg id "com.tchat.$app.v2" --arg digest "$digest" --argjson bytes "$bytes" '.applicationId == $id and .versionCode == 1 and .versionName == "2.0.0" and .size == $bytes and .sha256 == $digest' "$app.json"
+            if [[ -e "$destination/$file" ]]; then
+              cmp "$destination/$file" "$staging/$file"
+            else
+              cp "$staging/$file" "$destination/$file"
+            fi
+          done
+          git add -- "$destination/TChat-Reader-2.0.0.apk" "$destination/TChat-Stream-2.0.0.apk"
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish signed TChat Reader and Stream 2.0.0 APKs"
+            git push origin "HEAD:refs/heads/$target"
+          fi
