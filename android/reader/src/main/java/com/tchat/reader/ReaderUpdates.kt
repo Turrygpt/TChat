@@ -33,54 +33,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
-
-private const val REPO = "Turrygpt/TChat"
-private const val MAX_APK = 128L * 1024 * 1024
-private val stableVersion = Regex("""reader-v(\d{1,6}\.\d{1,6}(?:\.\d{1,6})?)""")
-
-internal data class ReaderRelease(val version: String, val url: String, val bytes: Long, val digest: String?) {
-    val versionOrder = version.split('.').map(String::toLong).let { it[0] * 1_000_000_000_000L + it[1] * 1_000_000L + it.getOrElse(2) { 0L } }
-}
-
-internal fun readerReleases(page: JSONArray): List<ReaderRelease> = buildList {
-    for (i in 0 until page.length()) {
-        val release = page.optJSONObject(i) ?: continue
-        if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
-        val tag = release.optString("tag_name")
-        val version = stableVersion.matchEntire(tag)?.groupValues?.get(1) ?: continue
-        val name = "TChat-Reader-$version.apk"
-        val url = "https://github.com/$REPO/releases/download/$tag/$name"
-        val assets = release.optJSONArray("assets") ?: continue
-        for (j in 0 until assets.length()) {
-            val asset = assets.optJSONObject(j) ?: continue
-            if (asset.optString("name") != name || asset.optString("browser_download_url") != url || asset.optString("state") != "uploaded") continue
-            val size = asset.optLong("size")
-            if (size !in 1..MAX_APK) continue
-            val digest = if (asset.isNull("digest")) null else asset.getString("digest")
-            if (digest != null && !Regex("sha256:[0-9a-fA-F]{64}").matches(digest)) continue
-            add(ReaderRelease(version, url, size, digest?.substringAfter(':')?.lowercase()))
-        }
-    }
-}
+import com.tchat.stream.MobileChannel
+import com.tchat.stream.MobileRelease
 
 internal sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
     data object Current : UpdateState
-    data class Offer(val release: ReaderRelease) : UpdateState
+    data class Offer(val release: MobileRelease) : UpdateState
     data class Downloading(val percent: Int) : UpdateState
     data class Ready(val file: File) : UpdateState
     data class Error(val message: String) : UpdateState
 }
 
 internal class ReaderUpdater(private val app: Context, private val scope: CoroutineScope,
-    private val http: OkHttpClient = OkHttpClient(), private val installedVersion: String = BuildConfig.VERSION_NAME) {
+    private val http: OkHttpClient = OkHttpClient(), private val installedCode: Int = BuildConfig.VERSION_CODE) {
     var state by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
     private var task: Job? = null
     private val folder get() = File(app.cacheDir, "reader-updates")
-    private fun target(release: ReaderRelease) = File(folder, "TChat-Reader-${release.version}.apk")
+    private fun target(release: MobileRelease) = File(folder, "TChat-Reader-${release.name}.apk")
 
     private fun run(initial: UpdateState, block: suspend () -> UpdateState) {
         if (task?.isActive == true) return
@@ -94,22 +66,14 @@ internal class ReaderUpdater(private val app: Context, private val scope: Corout
 
     fun check() = run(UpdateState.Checking) {
         withContext(Dispatchers.IO) {
-            var page = 1
-            var newest: ReaderRelease? = null
-            do {
-                currentCoroutineContext().ensureActive()
-                val url = "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page"
-                val request = Request.Builder().url(url).header("Accept", "application/vnd.github+json").build()
-                val releases = http.newCall(request).execute().use {
-                    if (!it.isSuccessful) throw UpdateError("GitHub вернул HTTP ${it.code}. Повторите проверку позже.")
-                    JSONArray(it.body?.string() ?: throw IOException())
-                }
-                newest = (readerReleases(releases) + listOfNotNull(newest)).maxByOrNull(ReaderRelease::versionOrder)
-                page++
-            } while (releases.length() == 100)
-            val release = newest ?: throw UpdateError("В GitHub Releases пока нет сборки TChat Reader.")
-            val installed = ReaderRelease(installedVersion, "", 0, null).versionOrder
-            if (release.versionOrder <= installed) UpdateState.Current
+            val request = Request.Builder().url(MobileChannel.READER.manifestUrl).header("Cache-Control", "no-cache").build()
+            val release = http.newCall(request).execute().use { response ->
+                val source = response.body?.source()
+                if (!response.isSuccessful || source == null || source.request(16_385))
+                    throw UpdateError("Не удалось получить сведения об обновлении Reader.")
+                MobileChannel.READER.parse(source.readUtf8())
+            }
+            if (release.code <= installedCode) UpdateState.Current
             else {
                 val cached = target(release)
                 if (cached.isFile && runCatching { verify(cached, release) }.isSuccess) UpdateState.Ready(cached)
@@ -118,12 +82,12 @@ internal class ReaderUpdater(private val app: Context, private val scope: Corout
         }
     }
 
-    fun download(release: ReaderRelease) = run(UpdateState.Downloading(0)) {
+    fun download(release: MobileRelease) = run(UpdateState.Downloading(0)) {
         withContext(Dispatchers.IO) {
             folder.mkdirs()
             val partial = File.createTempFile("download-", ".apk", folder)
             try {
-                val request = Request.Builder().url(release.url).build()
+                val request = Request.Builder().url(release.apkUrl).build()
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful || !response.request.url.isHttps) throw UpdateError("GitHub не отдал файл обновления.")
                     val body = response.body ?: throw IOException()
@@ -155,23 +119,27 @@ internal class ReaderUpdater(private val app: Context, private val scope: Corout
     }
 
     @Suppress("DEPRECATION")
-    private fun verify(file: File, release: ReaderRelease) {
+    private fun verify(file: File, release: MobileRelease) {
         if (file.length() != release.bytes) throw UpdateError("APK скачан не полностью. Повторите загрузку.")
-        release.digest?.let { expected ->
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input -> val buf = ByteArray(65536)
-                while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
             }
-            if (digest.digest().joinToString("") { "%02x".format(it) } != expected) throw UpdateError("Контрольная сумма APK не совпадает.")
         }
+        if (digest.digest().joinToString("") { "%02x".format(it) } != release.sha256)
+            throw UpdateError("Контрольная сумма APK не совпадает.")
         val pm = app.packageManager
         val incoming = pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
             ?: throw UpdateError("Android не смог прочитать APK.")
         val current = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNATURES)
         fun versionCode(info: PackageInfo) = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
         val signing = current.signatures?.toSet().orEmpty()
-        if (incoming.packageName != app.packageName || incoming.versionName != release.version ||
-            versionCode(incoming) <= versionCode(current) || signing.isEmpty() || incoming.signatures?.toSet() != signing) {
+        if (incoming.packageName != app.packageName || incoming.versionName != release.name ||
+            versionCode(incoming) != release.code.toLong() || versionCode(incoming) <= versionCode(current) || signing.isEmpty() || incoming.signatures?.toSet() != signing) {
             throw UpdateError("Имя приложения, версия или подпись APK не подходят для обновления.")
         }
     }
@@ -198,7 +166,7 @@ internal fun UpdateSettings(updater: ReaderUpdater) {
     val label = when (state) {
         UpdateState.Idle, UpdateState.Current -> "Проверить обновления"
         UpdateState.Checking -> "Проверяем GitHub…"
-        is UpdateState.Offer -> "Скачать версию ${state.release.version}"
+        is UpdateState.Offer -> "Скачать версию ${state.release.name}"
         is UpdateState.Downloading -> "Скачивание · ${state.percent}%"
         is UpdateState.Ready -> "Установить обновление"
         is UpdateState.Error -> "Повторить проверку"

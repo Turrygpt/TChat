@@ -6,7 +6,6 @@ plugins {
 def personalProfile = new Properties()
 def localProperties = rootProject.file('local.properties')
 def includePersonalProfile = providers.gradleProperty('tchatPersonalProfile').map { it.toBoolean() }.getOrElse(false)
-def releaseStore = file(System.getenv('TCHAT_STREAM_KEYSTORE') ?: new File(System.getProperty('user.home'), '.android/tchat-stream-release.keystore'))
 if (includePersonalProfile && localProperties.isFile()) {
     localProperties.withInputStream { personalProfile.load(it) }
 }
@@ -16,32 +15,16 @@ android {
     compileSdk 37
 
     defaultConfig {
-        applicationId "com.tchat.stream"
+        applicationId "com.tchat.stream.v2"
         minSdk 26
         targetSdk 35
-        versionCode 18
-        versionName "1.6.1"
+        versionCode 1
+        versionName "2.0.0"
         buildConfigField 'String', 'PERSONAL_RTMP_URL', groovy.json.JsonOutput.toJson(personalProfile.getProperty('tchatRtmpUrl', ''))
         buildConfigField 'String', 'PERSONAL_STREAM_KEY', groovy.json.JsonOutput.toJson(personalProfile.getProperty('tchatStreamKey', ''))
         buildConfigField 'String', 'PERSONAL_VK_CHANNEL', groovy.json.JsonOutput.toJson(personalProfile.getProperty('tchatVkChannel', ''))
     }
 
-    signingConfigs {
-        if (releaseStore.isFile()) {
-            streamRelease {
-                storeFile releaseStore
-                storePassword System.getenv('TCHAT_STREAM_STORE_PASSWORD') ?: 'android'
-                keyAlias System.getenv('TCHAT_STREAM_KEY_ALIAS') ?: 'androiddebugkey'
-                keyPassword System.getenv('TCHAT_STREAM_KEY_PASSWORD') ?: storePassword
-            }
-        }
-    }
-    buildTypes {
-        release {
-            minifyEnabled false
-            signingConfig releaseStore.isFile() ? signingConfigs.streamRelease : signingConfigs.debug
-        }
-    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

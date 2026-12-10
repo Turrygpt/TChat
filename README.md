@@ -51,12 +51,12 @@ PORT=8080 npm run serve  # другой порт
 - **Android (TChat Reader)** объединяет чаты VK Видео Live, Twitch и YouTube на телефоне.
   Чат, фолловеры, подписки, рейды, награды и донаты отображаются текстом. Режим «Из TChat»
   получает ленту работающего настольного приложения по сети.
-  [Скачать TChat Reader 1.6 для Android](https://github.com/Turrygpt/TChat/releases/download/reader-v1.6/TChat-Reader-1.6.apk) · [Установка и подключение источников](android/README.md#tchat-reader).
+  [Скачать TChat Reader 2 для Android](https://raw.githubusercontent.com/Turrygpt/TChat/android-v2-downloads/versions/2.0.0/TChat-Reader-2.0.0.apk) · [Установка и подключение источников](android/README.md#tchat-reader).
 
 - **Android (TChat Stream)** ведёт эфир с камеры телефона по RTMP, читает чат VK Видео Live
   и выводит в кадр алерты о фолловерах, рейдах и донатах. Приложение поддерживает
   плавающее окно чата и вторую камеру в кадре.
-  [Скачать APK для Android](https://github.com/Turrygpt/TChat/releases/download/stream-v1.6.0/TChat-Stream-1.6.0.apk) · [Установка и обновление с телефона](android/README.md#tchat-stream).
+  [Скачать APK для Android](https://raw.githubusercontent.com/Turrygpt/TChat/android-v2-downloads/versions/2.0.0/TChat-Stream-2.0.0.apk) · [Установка и обновление с телефона](android/README.md#tchat-stream).
 
 ## Главное
 

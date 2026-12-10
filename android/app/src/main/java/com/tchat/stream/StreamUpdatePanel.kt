@@ -52,7 +52,7 @@ internal fun StreamUpdatePanel(installEnabled: Boolean) {
     val scope = rememberCoroutineScope()
     val mayInstall by rememberUpdatedState(installEnabled)
     var channel by rememberSaveable { mutableStateOf("") }
-    val release = remember(channel) { channel.takeIf { it.isNotEmpty() }?.let(StreamRelease::parse) }
+    val release = remember(channel) { channel.takeIf { it.isNotEmpty() }?.let(MobileChannel.STREAM::parse) }
     val newer = release?.takeIf { it.code > BuildConfig.VERSION_CODE }
     var ready by rememberSaveable { mutableStateOf(false) }
     var awaitingPermission by rememberSaveable { mutableStateOf(false) }
@@ -92,7 +92,7 @@ internal fun StreamUpdatePanel(installEnabled: Boolean) {
         if (channel != raw) ready = false
         channel = raw
     }
-    fun install(candidate: StreamRelease) = run(UpdateTask.INSTALL) {
+    fun install(candidate: MobileRelease) = run(UpdateTask.INSTALL) {
         val intent = try {
             updates.installer(candidate)
         } catch (failure: IOException) {

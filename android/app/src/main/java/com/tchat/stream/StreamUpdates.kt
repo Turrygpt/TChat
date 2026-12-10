@@ -14,7 +14,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -26,42 +25,22 @@ class StreamApkProvider : FileProvider()
 
 internal class StreamUpdateError(message: String) : IOException(message)
 
-private const val CHANNEL_URL = "https://raw.githubusercontent.com/Turrygpt/TChat/main/android/stream-release.json"
-private const val RELEASES_URL = "https://github.com/Turrygpt/TChat/releases/download"
-
-internal data class StreamRelease(val code: Int, val name: String, val bytes: Long, val sha256: String) {
-    val apkUrl get() = "$RELEASES_URL/stream-v$name/TChat-Stream-$name.apk"
-
-    companion object {
-        fun parse(raw: String): StreamRelease {
-            val json = JSONObject(raw)
-            val release = StreamRelease(
-                json.getInt("versionCode"), json.getString("versionName"), json.getLong("size"), json.getString("sha256"),
-            )
-            require(release.code > 0 && release.bytes in 1L..(512L * 1024 * 1024))
-            require(Regex("""[0-9]+\.[0-9]+\.[0-9]+""").matches(release.name))
-            require(Regex("[a-f0-9]{64}").matches(release.sha256))
-            return release
-        }
-    }
-}
-
 internal class StreamUpdates(private val context: Context) {
     private val directory get() = File(context.cacheDir, "stream-updates")
-    private fun apk(release: StreamRelease) = File(directory, "stream-${release.code}-${release.sha256}.apk")
+    private fun apk(release: MobileRelease) = File(directory, "stream-${release.code}-${release.sha256}.apk")
 
     suspend fun readChannel(): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(CHANNEL_URL).header("Cache-Control", "no-cache").build()
+        val request = Request.Builder().url(MobileChannel.STREAM.manifestUrl).header("Cache-Control", "no-cache").build()
         http.newCall(request).execute().use { response ->
             val source = response.body?.source()
             if (!response.isSuccessful || source == null || source.request(16_385)) {
                 throw StreamUpdateError("Не удалось получить сведения о версии с GitHub.")
             }
-            source.readUtf8().also { StreamRelease.parse(it) }
+            source.readUtf8().also { MobileChannel.STREAM.parse(it) }
         }
     }
 
-    suspend fun download(release: StreamRelease, progress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun download(release: MobileRelease, progress: (Int) -> Unit) = withContext(Dispatchers.IO) {
         check(release.code > BuildConfig.VERSION_CODE)
         if (!directory.isDirectory && !directory.mkdirs()) throw StreamUpdateError("Не удалось открыть папку загрузки.")
         val ready = apk(release)
@@ -91,7 +70,7 @@ internal class StreamUpdates(private val context: Context) {
         Unit
     }
 
-    suspend fun installer(release: StreamRelease): Intent = withContext(Dispatchers.IO) {
+    suspend fun installer(release: MobileRelease): Intent = withContext(Dispatchers.IO) {
         val file = apk(release)
         if (!file.isFile || !file.inputStream().use { matches(it, null, release) {} }) {
             throw StreamUpdateError("Файл обновления недоступен. Скачайте APK ещё раз.")
@@ -105,7 +84,7 @@ internal class StreamUpdates(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyPackage(file: File, release: StreamRelease) {
+    private fun verifyPackage(file: File, release: MobileRelease) {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
@@ -123,7 +102,7 @@ internal class StreamUpdates(private val context: Context) {
         (if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures).orEmpty().toSet()
 
     private suspend fun matches(
-        input: InputStream, output: OutputStream?, release: StreamRelease, progress: (Int) -> Unit,
+        input: InputStream, output: OutputStream?, release: MobileRelease, progress: (Int) -> Unit,
     ): Boolean {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(64 * 1024)

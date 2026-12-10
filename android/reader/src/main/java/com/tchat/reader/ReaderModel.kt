@@ -118,7 +118,7 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         messages = prefs.getStringSet("chatHiddenMessages", null).orEmpty().toSet(),
     ))
         private set
-    val donationAlerts = DonationAccount(application, viewModelScope, returnUri = Uri.parse("tchat-reader://donations/return"))
+    val donationAlerts = DonationAccount(application, viewModelScope, returnUri = Uri.parse("tchat-reader-v2://donations/return"))
     val clientId: String get() = prefs.getString("donationClientId", null).orEmpty().ifBlank { BuildConfig.DONATION_CLIENT_ID }
 
     fun updateFilters(next: ChatFilters) {
