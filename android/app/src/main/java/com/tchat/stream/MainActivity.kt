@@ -208,9 +208,9 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
     val uiScope = rememberCoroutineScope()
     val donationAccount = remember { DonationAccount(context, uiScope) }
     val donationToken by donationAccount.token.collectAsState()
-    val donationMessages by donationAccount.chat.collectAsState()
     val controller = remember { StreamController(context, profile) }
     val status by controller.status.collectAsState()
+    val donationMessages by controller.donationMessages.collectAsState()
 
     var settings by remember { mutableStateOf(store.load()) }
     fun update(value: StreamSettings) {
@@ -230,11 +230,15 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
     val watchDonations = donationConnected && (settings.widgetsEnabled || settings.chatEnabled)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    val resume = remember(channel, platform) { ChatResumeState() }
     var feedMessages by remember(channel, platform) { mutableStateOf(emptyList<ChatMessage>()) }
     var liveViewers by remember(channel, platform) { mutableStateOf<Long?>(null) }
     var chatNotice by remember(channel, platform) { mutableStateOf("") }
-    val chatMessages = remember(feedMessages, donationMessages) {
-        (feedMessages + donationMessages).sortedWith(compareByDescending<ChatMessage> { it.timeMillis }.thenByDescending { it.id })
+    val chatMessages = remember(feedMessages, donationMessages, status.startedAt) {
+        val visibleFeed = feedMessages.filter {
+            it.kind != ChatKind.DONATION || status.startedAt > 0L && it.timeMillis >= status.startedAt
+        }
+        (visibleFeed + donationMessages).sortedWith(compareByDescending<ChatMessage> { it.timeMillis }.thenByDescending { it.id })
     }
     val hasDestination = settings.hasRtmpAddress()
     val cameraReady = status.cameraReady
@@ -313,7 +317,7 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
     LaunchedEffect(settings.widgetsEnabled, donationConnected) {
         controller.setAlerts(settings.widgetsEnabled, donationConnected)
     }
-    LaunchedEffect(lifecycle, platform, channel, watchFeed, receiveChat, settings.economy) {
+    LaunchedEffect(lifecycle, platform, channel, watchFeed, receiveChat, settings.economy, settings.twitchHistory) {
         if (!watchFeed) {
             liveViewers = null
             return@LaunchedEffect
@@ -323,6 +327,8 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
             watchChatPlatform(
                 platform, channel, receiveChat, settings.economy,
                 ChatFeedUpdates(
+                    resume = resume,
+                    twitchHistory = settings.twitchHistory,
                     messages = { messages, replace ->
                         val combined = if (replace) messages else messages + feedMessages
                         feedMessages = combined.distinctBy { it.key }.sortedByDescending { it.timeMillis }.take(100)
@@ -337,7 +343,7 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
     LaunchedEffect(lifecycle, donationToken, watchDonations) {
         if (!watchDonations) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            donationAccount.monitor(donationToken, controller::showDonation)
+            donationAccount.monitor(donationToken, controller::receiveDonation)
         }
     }
     LaunchedEffect(settings.rearCameraRotation, settings.frontCameraRotation) {
@@ -617,7 +623,7 @@ private fun StreamContent(store: Settings, window: Window, applyOrientation: (St
             onReplay = { donation ->
                 settingsPage = null
                 showControls = false
-                controller.showDonation(donation)
+                controller.previewDonation(donation)
             },
             onDismiss = { settingsPage = null; showControls = false },
             onSave = { update(it); settingsPage = null; showControls = false },
@@ -1007,7 +1013,7 @@ internal fun DonationConnection(
                 authorizing -> TextButton(onClick = account::cancelAuthorization) { Text("Отменить вход") }
                 token.isNotEmpty() -> {
                     latest?.let { donation ->
-                        TextButton(enabled = alertsEnabled, onClick = { onReplay(donation) }) { Text("Повторить последний донат") }
+                        TextButton(enabled = enabled && alertsEnabled, onClick = { onReplay(donation) }) { Text("Повторить последний донат") }
                     }
                     TextButton(enabled = enabled, onClick = account::disconnect) { Text("Отключить") }
                 }

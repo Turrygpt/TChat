@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tchat.stream.TwitchHistorySetting
 import com.tchat.stream.ChatPlatform
 
 @Composable
@@ -34,6 +35,7 @@ internal fun SourceSettings(
         rememberSaveable(platform) { mutableStateOf(settings.channels[platform].orEmpty()) }
     }
     var payKey by remember { mutableStateOf(settings.donatePayKey) }
+    var twitchHistory by rememberSaveable { mutableStateOf(settings.twitchHistory) }
     var twitchToken by remember { mutableStateOf(settings.twitchToken) }
     var useDesktop by rememberSaveable { mutableStateOf(settings.useDesktop) }
     var server by rememberSaveable { mutableStateOf(settings.desktopUrl) }
@@ -84,6 +86,7 @@ internal fun SourceSettings(
                         singleLine = true, isError = invalid, label = { Text(source.label) },
                         supportingText = { Text(hint) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                     if (platform == ChatPlatform.TWITCH && field.value.isNotBlank()) {
+                        TwitchHistorySetting(twitchHistory) { twitchHistory = it }
                         OutlinedTextField(twitchToken, { twitchToken = it }, Modifier.fillMaxWidth(), singleLine = true,
                             label = { Text("Токен Twitch для событий") }, visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -121,7 +124,7 @@ internal fun SourceSettings(
         Button(onClick = {
             val next = if (useDesktop) settings.copy(useDesktop = true, desktopUrl = serverUrl.orEmpty())
                 else settings.copy(channels = channels, donatePayKey = payKey.trim(),
-                    twitchToken = twitchToken.trim().removePrefix("oauth:"), useDesktop = false)
+                    twitchHistory = twitchHistory, twitchToken = twitchToken.trim().removePrefix("oauth:"), useDesktop = false)
             onSave(next)
         }, enabled = valid,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {

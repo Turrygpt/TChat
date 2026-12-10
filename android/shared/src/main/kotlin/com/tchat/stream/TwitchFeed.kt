@@ -2,6 +2,9 @@ package com.tchat.stream
 
 import android.net.Uri
 import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -13,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -22,7 +26,7 @@ private const val TWITCH_QUERY = "https://gql.twitch.tv/gql"
 private const val TWITCH_WEB_CLIENT = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 private val twitchName = Regex("[a-z0-9_]{1,25}")
 private val twitchEmoteId = Regex("[A-Za-z0-9_]+")
-private val twitchIrcMessage = Regex("""^(?:@([^ ]+) )?:([^ ]+) (PRIVMSG|USERNOTICE) #[^ ]+(?: :(.*))?$""")
+private val twitchIrcMessage = Regex("""^(?:@([^ ]+) )?:([^ ]+) (PRIVMSG|USERNOTICE) #[^ ]+(?: :?(.*))?$""")
 private val twitchSocketHttp by lazy { chatHttp.newBuilder().pingInterval(60, TimeUnit.SECONDS).build() }
 
 internal fun twitchChannelName(value: String): String? {
@@ -53,9 +57,12 @@ internal suspend fun twitchViewerCount(channel: String): Long? {
     return stream.optLong("viewersCount", -1L).takeIf { it >= 0L }
 }
 
-internal suspend fun watchTwitchChat(channel: String, updates: ChatFeedUpdates) {
+internal suspend fun watchTwitchChat(channel: String, updates: ChatFeedUpdates) = coroutineScope {
     var retry = 2_000L
+    val resume = updates.resume.twitch
+    if (updates.twitchHistory && resume.since == null) resume.since = System.currentTimeMillis()
     while (currentCoroutineContext().isActive) {
+        var history: Job? = null
         try {
             twitchLines(channel).collect { packet ->
                 val messages = ArrayList<ChatMessage>()
@@ -63,21 +70,71 @@ internal suspend fun watchTwitchChat(channel: String, updates: ChatFeedUpdates) 
                     if (line.contains(" 366 ") || line.contains(" ROOMSTATE ")) {
                         updates.notice("")
                         retry = 2_000L
+                        if (updates.twitchHistory && history == null) {
+                            val joinedAt = System.currentTimeMillis()
+                            history = launch {
+                                val since = resume.since ?: joinedAt
+                                val page = fetchTwitchHistory(channel, since, joinedAt)
+                                if (page != null) {
+                                    updates.history(resume.unseen(page))
+                                    resume.since = joinedAt
+                                }
+                            }
+                        }
                     }
                     parseTwitchChatMessage(line)?.let(messages::add)
                 }
-                if (messages.isNotEmpty()) {
-                    updates.messages(messages, false)
-                    messages.forEach { it.alert?.let(updates.alert) }
+                val fresh = resume.unseen(messages)
+                if (fresh.isNotEmpty()) {
+                    updates.messages(fresh, false)
+                    fresh.forEach { it.alert?.let(updates.alert) }
                 }
             }
         } catch (_: IOException) {
             // The socket is reopened below while this source is selected.
+        } finally {
+            history?.cancel()
         }
         updates.notice("Чат Twitch недоступен. Повторяем…")
         delay(retry)
         retry = minOf(retry * 2, 30_000L)
     }
+}
+
+internal class TwitchChatHistory {
+    var since: Long? = null
+    private val seen = linkedSetOf<String>()
+
+    fun unseen(batch: List<ChatMessage>): List<ChatMessage> {
+        val fresh = batch.filter { seen.add(it.key) }
+        while (seen.size > 400) seen.remove(seen.first())
+        return fresh
+    }
+}
+
+private suspend fun fetchTwitchHistory(channel: String, since: Long, joinedAt: Long): List<ChatMessage>? {
+    val url = "https://recent-messages.robotty.de/api/v2/recent-messages/$channel" +
+        "?limit=200&hide_moderated_messages=true&after=${since - 1}&before=${joinedAt + 1}"
+    val request = Request.Builder().url(url).build()
+    while (currentCoroutineContext().isActive) {
+        try {
+            return parseTwitchHistory(requestText(request), since)
+        } catch (e: FeedHttpError) {
+            if (e.status in 400..499 && e.status != 429) return null
+            delay((e.retryAfterSeconds ?: 30).coerceIn(1, 3600) * 1000)
+        } catch (_: IOException) {
+            delay(30_000)
+        } catch (_: JSONException) {
+            return null
+        }
+    }
+    return null
+}
+
+internal fun parseTwitchHistory(page: String, since: Long): List<ChatMessage> {
+    val lines = JSONObject(page).getJSONArray("messages")
+    return (0 until lines.length()).mapNotNull { parseTwitchChatMessage(lines.optString(it)) }
+        .filter { it.timeMillis >= since }.sortedBy(ChatMessage::timeMillis)
 }
 
 private fun twitchLines(channelName: String) = callbackFlow {
@@ -99,7 +156,7 @@ private fun twitchLines(channelName: String) = callbackFlow {
                     return
                 }
             }
-            trySend(text)
+            if (trySend(text).isFailure) channel.close(IOException("Twitch chat buffer full"))
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

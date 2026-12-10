@@ -35,15 +35,18 @@ internal fun vkChannelSlug(value: String): String? {
 
 internal class VkLiveChat(private val channel: String) {
     suspend fun monitor(
+        history: VkChatHistory,
         interval: Long,
         onMessages: (List<ChatMessage>) -> Unit,
         onError: () -> Unit,
         onAlert: (VkAlert) -> Unit,
     ) {
-        var latestId: Long? = null
         while (currentCoroutineContext().isActive) {
+            val previousId = history.latestId
             val messages = try {
-                parseVkChatPage(fetch("/chat?limit=30"))
+                history.refresh { before ->
+                    fetch("/chat?limit=$VK_PAGE_SIZE" + (before?.let { "&from_id=$it" } ?: ""))
+                }
             } catch (_: IOException) {
                 null
             } catch (_: JSONException) {
@@ -56,14 +59,12 @@ internal class VkLiveChat(private val channel: String) {
             }
 
             onMessages(messages)
-            val previousId = latestId
             // The first page is history. Alert only for messages arriving after connecting.
             if (previousId != null) {
                 messages.asReversed()
                     .filter { it.id > previousId }
                     .forEach { item -> item.alert?.let(onAlert) }
             }
-            latestId = maxOf(previousId ?: 0L, messages.firstOrNull()?.id ?: 0L)
             delay(interval)
         }
     }
@@ -90,13 +91,44 @@ internal fun parseVkViewerCount(stream: JSONObject): Long? {
     return if (sources > 0L) sources else total.takeIf { it >= 0L }
 }
 
-internal fun parseVkChatPage(json: String): List<ChatMessage> {
-    val items = JSONObject(json).getJSONArray("data")
-    return (0 until items.length())
-        .mapNotNull { items.optJSONObject(it)?.let(::parseVkChatMessage) }
-        .distinctBy { it.id }
-        .sortedByDescending { it.id }
+private const val VK_PAGE_SIZE = 30
+private const val VK_HISTORY_SIZE = 200
+
+internal class VkChatHistory {
+    var latestId: Long? = null
+        private set
+    var messages = emptyList<ChatMessage>()
+        private set
+
+    suspend fun refresh(fetchPage: suspend (Long?) -> String): List<ChatMessage> {
+        val previous = latestId
+        val fetched = linkedMapOf<Long, ChatMessage>()
+        var oldest: Long? = null
+        var newest = 0L
+        do {
+            val rows = JSONObject(fetchPage(oldest)).getJSONArray("data").objects()
+            val ids = rows.map { it.optLong("id") }.filter { it > 0L }
+            val low = ids.minOrNull() ?: break
+            // from_id is inclusive. Stop if the server repeats a page or ignores the cursor.
+            val cursor = oldest
+            if (cursor != null && low >= cursor) break
+            oldest = low
+            newest = maxOf(newest, ids.max())
+            rows.mapNotNull(::parseVkChatMessage).forEach { fetched.putIfAbsent(it.id, it) }
+        } while (previous != null && oldest > previous && rows.size >= VK_PAGE_SIZE && fetched.size < VK_HISTORY_SIZE)
+
+        // Commit the cursor only after fetching the whole visible gap. Failed pages are retried.
+        val boundary = oldest
+        messages = (fetched.values + messages.filter { boundary != null && it.id < boundary })
+            .sortedByDescending { it.id }.take(VK_HISTORY_SIZE)
+        latestId = maxOf(previous ?: 0L, newest)
+        return messages
+    }
 }
+
+internal fun parseVkChatPage(json: String): List<ChatMessage> =
+    JSONObject(json).getJSONArray("data").objects().mapNotNull(::parseVkChatMessage)
+        .distinctBy { it.id }.sortedByDescending { it.id }
 
 private fun parseVkChatMessage(item: JSONObject): ChatMessage? {
     if (item.optBoolean("isDeleted") || item.optBoolean("isPrivate")) return null
