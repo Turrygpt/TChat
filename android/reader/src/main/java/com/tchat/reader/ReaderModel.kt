@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.tchat.stream.ChatFeedUpdates
 import com.tchat.stream.ChatFilters
 import com.tchat.stream.ChatKind
+import com.tchat.stream.ChatResumeState
 import com.tchat.stream.ChatMessage
 import com.tchat.stream.ChatPlatform
 import com.tchat.stream.DonationAccount
@@ -84,6 +85,7 @@ internal data class ReaderSettings(
     val twitchToken: String = "",
     val desktopUrl: String = "",
     val useDesktop: Boolean = false,
+    val twitchHistory: Boolean = false,
 )
 
 internal class ReaderModel(application: Application) : AndroidViewModel(application) {
@@ -94,9 +96,11 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         prefs.getString("twitchToken", "").orEmpty(),
         prefs.getString("desktopUrl", "").orEmpty(),
         prefs.getBoolean("useDesktop", false),
+        prefs.getBoolean("twitchHistory", false),
     ))
     val settings = saved.asStateFlow()
     val feed = ReaderFeed()
+    private val resume = mutableMapOf<ChatPlatform, ChatResumeState>()
     val updater = ReaderUpdater(application, viewModelScope)
     var fontSize by androidx.compose.runtime.mutableFloatStateOf(prefs.getFloat("fontSize", 16f).coerceIn(MIN_FONT, MAX_FONT))
         private set
@@ -127,6 +131,7 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         if (next == saved.value) return
         val edit = prefs.edit()
         if (next.useDesktop != saved.value.useDesktop || next.useDesktop && next.desktopUrl != saved.value.desktopUrl) {
+            resume.clear()
             feed.clear()
             viewers.clear()
             notices.clear()
@@ -134,11 +139,13 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         if (next.twitchToken != saved.value.twitchToken || next.channels[ChatPlatform.TWITCH] != saved.value.channels[ChatPlatform.TWITCH]) {
             twitchEventNotice = ""
         }
+        edit.putBoolean("twitchHistory", next.twitchHistory)
         edit.putString("twitchToken", next.twitchToken).putString("desktopUrl", next.desktopUrl).putBoolean("useDesktop", next.useDesktop)
         for (source in Source.entries) {
             val platform = source.platform ?: continue
             if (saved.value.channels[platform] != next.channels[platform]) {
                 edit.putString(platform.name, next.channels[platform])
+                resume.remove(platform)
                 feed.clear(source)
                 notices.remove(source)
                 viewers.remove(source)
@@ -191,12 +198,14 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         for (source in Source.entries) {
             val platform = source.platform ?: continue
             launch {
-                settings.map { it.channels[platform] }.distinctUntilChanged().collectLatest { address ->
+                settings.map { it.channels[platform] to (it.twitchHistory && platform == ChatPlatform.TWITCH) }.distinctUntilChanged().collectLatest { (address, historyEnabled) ->
                     if (address == null) return@collectLatest
                     notices[source] = "Подключение…"
                     watchChatPlatform(platform, address, receiveMessages = true, economy = true,
                         updates = ChatFeedUpdates(
                             includeVkLikes = true,
+                            twitchHistory = historyEnabled,
+                            resume = resume.getOrPut(platform) { ChatResumeState() },
                             messages = { batch, replace ->
                                 if (!settings.value.useDesktop && settings.value.channels[platform] == address) feed.update(source, batch, replace)
                             },

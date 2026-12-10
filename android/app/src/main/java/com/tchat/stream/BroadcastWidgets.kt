@@ -107,6 +107,10 @@ internal class BroadcastWidgets(
         playback = scope.launch {
             while (pending.isNotEmpty()) {
                 val donation = pending.first()
+                if (!destination.preview && !isFreshDonation(donation.createdAtMillis, System.currentTimeMillis())) {
+                    pending.removeFirst()
+                    continue
+                }
                 val rule = profile.select(donation)
                 val data = JSONObject()
                     .put("username", donation.username)

@@ -43,6 +43,7 @@ internal data class StreamSettings(
     val vkChannel: String = "",
     val twitchChannel: String = "",
     val youtubeChannel: String = "",
+    val twitchHistory: Boolean = false,
     val chatEnabled: Boolean = true,
     val widgetsEnabled: Boolean = true,
     val chatFilters: ChatFilters = ChatFilters(),
@@ -142,6 +143,7 @@ internal class Settings(context: Context) {
         vkChannel = prefs.getString("vkChannel", "").orEmpty(),
         twitchChannel = prefs.getString("twitchChannel", "").orEmpty(),
         youtubeChannel = prefs.getString("youtubeChannel", "").orEmpty(),
+        twitchHistory = prefs.getBoolean("twitchHistory", false),
         chatEnabled = prefs.getBoolean("chatEnabled", true),
         widgetsEnabled = prefs.getBoolean("widgetsEnabled", true),
         chatFilters = ChatFilters(
@@ -176,6 +178,7 @@ internal class Settings(context: Context) {
             .putString("vkChannel", s.vkChannel)
             .putString("twitchChannel", s.twitchChannel)
             .putString("youtubeChannel", s.youtubeChannel)
+            .putBoolean("twitchHistory", s.twitchHistory)
             .putBoolean("chatEnabled", s.chatEnabled)
             .putBoolean("widgetsEnabled", s.widgetsEnabled)
             .putStringSet("chatHiddenKinds", s.chatFilters.kinds)

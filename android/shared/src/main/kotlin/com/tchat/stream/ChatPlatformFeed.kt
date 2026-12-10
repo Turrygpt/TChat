@@ -19,6 +19,14 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+// Owned by one channel selection, including while its lifecycle collector is stopped.
+internal class ChatResumeState {
+    val vk = VkChatHistory()
+    var youtubeVideo: String? = null
+    var youtubeCursor: YouTubeChat? = null
+    val twitch = TwitchChatHistory()
+}
+
 internal class ChatFeedUpdates(
     val messages: (List<ChatMessage>, replace: Boolean) -> Unit,
     val viewers: ((Long?) -> Unit)? = null,
@@ -26,6 +34,8 @@ internal class ChatFeedUpdates(
     val alert: (VkAlert) -> Unit = {},
     val includeVkLikes: Boolean = false,
     val history: (List<ChatMessage>) -> Unit = { messages(it, false) },
+    val resume: ChatResumeState = ChatResumeState(),
+    val twitchHistory: Boolean = false,
 )
 
 internal suspend fun watchChatPlatform(
@@ -41,7 +51,7 @@ internal suspend fun watchChatPlatform(
             val vk = VkLiveChat(address)
             var lastLikes: Long? = null
             var lastStream = ""
-            var page = emptyList<ChatMessage>()
+            var page = updates.resume.vk.messages
             val likes = ArrayDeque<ChatMessage>()
             updates.viewers?.let { onCount -> launch {
                 pollViewerCount(countInterval, onCount) {
@@ -64,6 +74,7 @@ internal suspend fun watchChatPlatform(
                 }
             } }
             if (receiveMessages) vk.monitor(
+                history = updates.resume.vk,
                 interval = if (economy) 5_000L else 3_000L,
                 onMessages = { page = it; updates.messages(it + likes, true); updates.notice("") },
                 onError = { updates.notice("Чат VK недоступен. Повторяем…") },

@@ -160,6 +160,9 @@ internal fun StreamSettingsDialog(
                                             draft = draft.withChatAddress(it)
                                         }
                                         if (badChannel) Text(draft.chatPlatform.addressHint, color = MaterialTheme.colorScheme.error)
+                                        if (draft.chatPlatform == ChatPlatform.TWITCH) TwitchHistorySetting(draft.twitchHistory) {
+                                            draft = draft.copy(twitchHistory = it)
+                                        }
                                         SettingSwitch("Чат на экране", null, draft.chatEnabled) { draft = draft.copy(chatEnabled = it) }
                                     }
                                     SettingsPage.VIDEO -> {

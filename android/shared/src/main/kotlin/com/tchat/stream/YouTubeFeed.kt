@@ -53,7 +53,7 @@ internal fun youTubeAddress(value: String): String? {
 }
 
 private data class BroadcastStatus(val id: String?, val viewers: Long? = null, val notice: String = "")
-private data class YouTubeChat(val video: String, val version: String, val apiKey: String?, val token: String, val reload: Boolean)
+internal data class YouTubeChat(val video: String, val version: String, val apiKey: String?, val token: String, val reload: Boolean)
 private data class ChatPage(val next: YouTubeChat?, val interval: Long, val messages: List<ChatMessage>)
 private class ChatUnavailable(val notice: String) : IOException(notice)
 
@@ -64,8 +64,7 @@ internal suspend fun watchYouTube(
     updates: ChatFeedUpdates,
     fetch: suspend (Request) -> String = { requestText(it) },
 ) {
-    var liveId: String? = null
-    var chat: YouTubeChat? = null
+    val resume = updates.resume
     var nextStatus = 0L
     var nextChat = 0L
     var statusFailures = 0
@@ -75,9 +74,9 @@ internal suspend fun watchYouTube(
             val found = youtubeAttempt { youtubeStatus(address, fetch) }
             if (found.isSuccess) {
                 val video = found.getOrThrow()
-                if (video.id != liveId) {
-                    liveId = video.id
-                    chat = null
+                if (video.id != resume.youtubeVideo) {
+                    resume.youtubeVideo = video.id
+                    resume.youtubeCursor = null
                     nextChat = now
                     updates.messages(emptyList(), true)
                 }
@@ -86,29 +85,29 @@ internal suspend fun watchYouTube(
                 if (receiveMessages && video.id == null) updates.notice(video.notice)
             } else {
                 if (++statusFailures >= 2) updates.viewers?.invoke(null)
-                if (receiveMessages && liveId == null) {
+                if (receiveMessages && resume.youtubeVideo == null) {
                     // The public chat has its own endpoint and can be available independently of the player.
-                    if (videoId.matches(address)) liveId = address else updates.notice("YouTube недоступен. Повторяем…")
+                    if (videoId.matches(address)) resume.youtubeVideo = address else updates.notice("YouTube недоступен. Повторяем…")
                 }
             }
             nextStatus = SystemClock.elapsedRealtime() + interval
         }
-        val current = liveId
+        val current = resume.youtubeVideo
         if (receiveMessages && current != null && now >= nextChat) {
-            val session = chat
+            val session = resume.youtubeCursor
             val result = youtubeAttempt { if (session == null) openYouTubeChat(current, fetch) else youtubeChatPage(session, fetch) }
             val page = result.getOrNull()
             if (page != null) {
-                chat = page.next
+                resume.youtubeCursor = page.next
                 if (page.messages.isNotEmpty()) {
                     if (session == null || session.reload) updates.history(page.messages) else updates.messages(page.messages, false)
                 }
-                updates.notice(if (chat == null) "Эфирный чат YouTube завершён" else "")
-                nextChat = SystemClock.elapsedRealtime() + if (chat != null) page.interval else interval
+                updates.notice(if (page.next == null) "Эфирный чат YouTube завершён" else "")
+                nextChat = SystemClock.elapsedRealtime() + if (page.next != null) page.interval else interval
             } else {
                 val error = result.exceptionOrNull()
                 // Retry the same cursor after a network interruption so rows received in the meantime can still arrive.
-                if (error is JSONException || error is FeedHttpError && error.status in 400..499 && error.status != 429) chat = null
+                if (error is JSONException || error is FeedHttpError && error.status in 400..499 && error.status != 429) resume.youtubeCursor = null
                 updates.notice((error as? ChatUnavailable)?.notice ?: "Нет связи с чатом YouTube. Повторяем…")
                 val retry = when {
                     error is ChatUnavailable -> interval

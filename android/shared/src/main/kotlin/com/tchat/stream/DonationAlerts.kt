@@ -46,7 +46,14 @@ private const val CALLBACK_PORT = 3000
 private const val CALLBACK_PATH = "/oauth/donationalerts"
 private const val CALLBACK_URL = "http://localhost:3000/oauth/donationalerts"
 private const val MAX_BODY = 16_384
-private const val FIRST_POLL_ALERT_AGE_MS = 120_000L
+private const val MAX_DONATION_AGE_MS = 120_000L
+
+internal fun isFreshDonation(createdAt: Long, now: Long) =
+    createdAt > 0 && createdAt in (now - MAX_DONATION_AGE_MS)..(now + 5000L)
+
+internal fun isCurrentStreamDonation(createdAt: Long, startedAt: Long, now: Long) =
+    startedAt > 0 && createdAt >= startedAt && isFreshDonation(createdAt, now)
+
 private const val STORED_DONATION_IDS = 200
 
 internal class DonationAccount(
@@ -145,7 +152,7 @@ internal class DonationAccount(
                     if (known != null) {
                         donation.id !in known
                     } else {
-                        donation.createdAtMillis in (now - FIRST_POLL_ALERT_AGE_MS)..(now + 5000L) ||
+                        isFreshDonation(donation.createdAtMillis, now) ||
                             (legacyCheckpoint >= 0 && donation.id > legacyCheckpoint)
                     }
                 }.sortedBy(Donation::id)

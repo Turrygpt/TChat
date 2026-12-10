@@ -63,6 +63,9 @@ internal class StreamController(context: Context, private val donationProfile: D
         var clearSamples = 0
     }
 
+    private val _donationMessages = MutableStateFlow(emptyList<ChatMessage>())
+    val donationMessages = _donationMessages.asStateFlow()
+
     private val _status = MutableStateFlow(StreamStatus())
     val status = _status.asStateFlow()
 
@@ -194,7 +197,7 @@ internal class StreamController(context: Context, private val donationProfile: D
     fun closePreview() {
         if (released) return
         if (broadcast != null || stream.isStreaming) stopStream()
-        widgets.hide(keepPending = true)
+        widgets.hide()
         removeInset()
         zoomFilter?.let { gl.removeFilter(it) }
         zoomFilter = null
@@ -208,7 +211,7 @@ internal class StreamController(context: Context, private val donationProfile: D
             _status.update { it.copy(error = "Камера ещё не готова", state = LiveState.FAILED) }
             return
         }
-        widgets.hide(keepPending = true)
+        widgets.hide()
         _status.update { it.copy(error = "", widgetError = "") }
         val active = Broadcast(url, bitrateCeiling, connectivity.activeNetwork)
         broadcast = active
@@ -281,12 +284,13 @@ internal class StreamController(context: Context, private val donationProfile: D
 
     private fun finishStream(error: String) {
         if (_status.value.state == LiveState.STOPPING) return
+        _donationMessages.value = emptyList()
         val previous = broadcast
         broadcast = null
         handler.removeCallbacks(reconnect)
         handler.removeCallbacks(watchdog)
         previous?.networkCallback?.let { callback -> runCatching { connectivity.unregisterNetworkCallback(callback) } }
-        widgets.hide(keepPending = true)
+        widgets.hide()
         vkAlerts.clear()
         pendingError = error
         if (stream.isStreaming) {
@@ -411,6 +415,7 @@ internal class StreamController(context: Context, private val donationProfile: D
         this.donationConnected = donationConnected
         if (!enabled) vkAlerts.clear()
         if (!enabled || !donationConnected) widgets.hide()
+        if (!donationConnected) _donationMessages.value = emptyList()
         _status.update { it.copy(widgetError = "") }
         if (enabled) showQueuedDonations()
     }
@@ -419,8 +424,21 @@ internal class StreamController(context: Context, private val donationProfile: D
         if (alertsEnabled && _status.value.isPublishing && stream.isStreaming) vkAlerts.enqueue(alert, frameSize)
     }
 
-    fun showDonation(donation: Donation) {
-        if (!alertsEnabled || !donationConnected || released) return
+    fun receiveDonation(donation: Donation) {
+        val session = _status.value
+        val now = System.currentTimeMillis()
+        if (released || !donationConnected || !session.isPublishing ||
+            !isCurrentStreamDonation(donation.createdAtMillis, session.startedAt, now)
+        ) return
+        _donationMessages.update { (listOf(donation.chatMessage()) + it).distinctBy(ChatMessage::key).take(100) }
+        if (alertsEnabled) {
+            widgets.enqueue(donation)
+            showQueuedDonations()
+        }
+    }
+
+    fun previewDonation(donation: Donation) {
+        if (!alertsEnabled || !donationConnected || released || _status.value.state !in setOf(LiveState.IDLE, LiveState.FAILED)) return
         widgets.enqueue(donation)
         showQueuedDonations()
     }
