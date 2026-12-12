@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tchat', {
+  getAds: () => ipcRenderer.invoke('ads:get'),
+  saveAds: config => ipcRenderer.invoke('ads:save', config),
+  pickAd: () => ipcRenderer.invoke('ads:pick'),
   ...(process.platform === 'win32' ? {
     getCameraState: () => ipcRenderer.invoke('camera:get-state'),
     listCameraDevices: () => ipcRenderer.invoke('camera:list-devices'),

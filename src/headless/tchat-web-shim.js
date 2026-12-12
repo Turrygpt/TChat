@@ -61,6 +61,8 @@
   }
 
   window.tchat = {
+    getAds: function () { return invoke('ads:get'); },
+    saveAds: function (config) { return invoke('ads:save', config); },
     getArenaState: function () { return invoke('arena:state'); },
     saveArena: function (p) { return invoke('arena:save', p); },
     clearArena: function () { return invoke('arena:clear'); },

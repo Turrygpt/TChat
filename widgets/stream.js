@@ -1,4 +1,5 @@
 const socket = io();
+window.TChatAdvertising?.mount(socket, document.getElementById('streamAd'));
 window.TChatSubscriberGoals?.mount({ socket, layer: document.querySelector('#subscriberGoals') });
 
 const streamGoals = document.querySelector('#streamGoals');

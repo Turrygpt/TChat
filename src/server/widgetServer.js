@@ -6,6 +6,7 @@ const express = require('express');
 const { Server } = require('socket.io');
 const { createArena } = require('../arena');
 const { createChibis } = require('../chibis');
+const { bundled, defaults: defaultAds } = require('../advertising');
 const { mountQuiz } = require('../quiz/quiz');
 const { createDonationTtsHandler } = require('./donationTts');
 const { extractMusicLinks } = require('../musicLinks');
@@ -239,6 +240,7 @@ function createWidgetServer({ port, host = '0.0.0.0', quizStorageFile, arenaSett
   });
 
   io.on('connection', (socket) => {
+    socket.emit('ads:settings', { ...defaultAds, library: bundled });
     console.log(`Виджет подключён к Socket.io: ${socket.id}`);
 
     socket.emit('system:ready', {

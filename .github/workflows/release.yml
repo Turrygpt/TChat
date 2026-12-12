@@ -49,6 +49,8 @@ jobs:
           node -e "const fs=require('fs');const v=require('./package.json').version;const n=require('./patchnotes.json').notes.find(n=>n.version===v);if(!n||typeof n.critical!=='boolean')throw Error('Missing release notes');fs.writeFileSync('dist/release-notes.md',n.title+'\n\n'+n.changes.map(c=>'- '+c).join('\n')+'\n');"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path dist/latest.yml)) { throw 'Missing update manifest' }
+          node -e "const fs=require('node:fs'); for (const b of require('./src/advertising').bundled) {const p=b.url.slice(1);if(!fs.readFileSync(p).equals(fs.readFileSync('dist/win-unpacked/resources/app/'+p)))throw Error('Missing or damaged banner: '+p)}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish installer and update manifest
         run: |
           $version = node -p "require('./package.json').version"

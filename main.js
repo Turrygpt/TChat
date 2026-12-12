@@ -22,6 +22,8 @@ const { parseNicknameCommand } = require('./src/giveawayNicknames');
 const donatepay = require('./src/donatepay');
 const { findRewardRule } = require('./src/rewardRules');
 const { createChibis } = require('./src/chibis');
+const { createAdvertising, extensions: adExtensions } = require('./src/advertising');
+let advertising;
 const { mountQuiz } = require('./src/quiz/quiz');
 let quiz;
 let chibis;
@@ -3368,6 +3370,7 @@ function createLocalServer() {
     socket.emit('chat:events', [...recentChatEvents.values()]);
     socket.emit('widgets:state', getStreamWidgetsPayload());
     socket.emit('stickers:settings', stickerSettings);
+    socket.emit('ads:settings', advertising.state());
 
     socket.on('disconnect', () => {
       // Не логируем отключение: в Electron/OBS console.log может выбросить EPIPE и уронить приложение.
@@ -6370,6 +6373,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   // Строго до чтения любых настроек: иначе сотрём то, что уже загружено в память.
   applyPendingCleanInstall();
+  advertising = createAdvertising(app.getPath('userData'));
   setupChatStorage();
   profiles.init(path.join(app.getPath('userData'), 'settings'));
   setupDonationAlertsStorage();
@@ -7336,6 +7340,20 @@ ipcMain.handle('alerts:test-vk-likes', (_event, payload) => {
 });
 
 ipcMain.handle('stickers:get-state', () => getStickerStatePayload());
+ipcMain.handle('ads:get', () => advertising.state());
+ipcMain.handle('ads:save', (_event, input) => {
+  const state = advertising.save(input);
+  socketServer?.emit('ads:settings', state);
+  return state;
+});
+ipcMain.handle('ads:pick', async () => {
+  if (process.env.TCHAT_HEADLESS) throw new Error('Откройте рекламный кабинет в приложении TChat для Windows.');
+  const result = await dialog.showOpenDialog(mainWindow || chatWindow || undefined, {
+    title: 'Загрузить баннер', properties: ['openFile'], filters: [{ name: 'Баннеры', extensions: adExtensions }],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return advertising.importFile(result.filePaths[0]);
+});
 ipcMain.handle('chibis:get-state', () => chibis.state());
 ipcMain.handle('chibis:save', (_event, payload) => chibis.save(payload));
 ipcMain.handle('chibis:test', (_event, payload) => chibis.show(payload));
