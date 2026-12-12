@@ -60,6 +60,7 @@
       el('adEnabled').checked = s.enabled;
       for (const [id, key] of [['adSide','side'],['adMode','mode'],['adDuration','duration'],['adInterval','interval']]) el(id).value = s[key];
       el('adControls').disabled = el('adAdd').disabled = el('adSave').disabled = false;
+      el('adTest').disabled = !api.testAd;
       if (api.pickAd) el('adUpload').disabled = false;
       else el('adFormats').textContent = 'Для загрузки нового файла откройте этот раздел в приложении TChat для Windows.';
       loaded = true;
@@ -75,6 +76,25 @@
     queue.push(el('adLibrary').value);
     renderQueue();
     status('Есть несохранённые изменения');
+  };
+  el('adTest').onclick = async () => {
+    if (!el('adDuration').reportValidity()) return;
+    const button = el('adTest');
+    const result = el('adTestStatus');
+    button.disabled = true;
+    result.hidden = true;
+    try {
+      const sent = await api.testAd({
+        id: el('adLibrary').value,
+        side: el('adSide').value,
+        duration: el('adDuration').valueAsNumber,
+      });
+      result.textContent = sent ? 'Тест отправлен в общий оверлей OBS.' : 'Подключите общий оверлей в OBS и повторите тест.';
+    } catch (e) { result.textContent = e.message; }
+    finally {
+      result.hidden = false;
+      button.disabled = false;
+    }
   };
   el('adUpload').onclick = async () => {
     el('adUpload').disabled = true;

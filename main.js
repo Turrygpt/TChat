@@ -3371,6 +3371,7 @@ function createLocalServer() {
     socket.emit('widgets:state', getStreamWidgetsPayload());
     socket.emit('stickers:settings', stickerSettings);
     socket.emit('ads:settings', advertising.state());
+    socket.on('ads:subscribe', () => socket.join('advertising-overlays'));
 
     socket.on('disconnect', () => {
       // Не логируем отключение: в Electron/OBS console.log может выбросить EPIPE и уронить приложение.
@@ -7345,6 +7346,19 @@ ipcMain.handle('ads:save', (_event, input) => {
   const state = advertising.save(input);
   socketServer?.emit('ads:settings', state);
   return state;
+});
+ipcMain.handle('ads:test', (_event, request) => {
+  const state = advertising.state();
+  const banner = state.library.find(b => b.id === request?.id);
+  if (!banner) throw new Error('Выберите баннер в библиотеке.');
+  const { side, duration } = request;
+  if (!['left', 'right'].includes(side) || !Number.isInteger(duration) || duration < 1 || duration > 86400) {
+    throw new Error('Проверьте сторону и длительность показа.');
+  }
+  const room = 'advertising-overlays';
+  if (!socketServer?.sockets.adapter.rooms.get(room)?.size) return false;
+  socketServer.to(room).emit('ads:test', { banner, side, duration });
+  return true;
 });
 ipcMain.handle('ads:pick', async () => {
   if (process.env.TCHAT_HEADLESS) throw new Error('Откройте рекламный кабинет в приложении TChat для Windows.');
