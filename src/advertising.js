@@ -3,11 +3,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-const bundled = [
+const originalBanners = [
   ['TURRY-subs-20s', 'Плати по всему миру · Подписки'],
   ['TURRY-trips-20s', 'Плати по всему миру · Путешествия'],
   ['T-Bank-Premium-lounge-20s', 'Т-Банк Premium · Бизнес-залы'],
   ['T-Bank-Premium-insurance-20s', 'Т-Банк Premium · Страховка'],
+];
+const bundled = [
+  ...originalBanners,
+  ['TURRY-telegram-20s', 'Турри и Ллекса · Telegram'],
+  ['TURRY-max-20s', 'Турри и Ллекса · MAX'],
 ].map(([id, name]) => ({ id, name, url: '/assets/ads/' + id + '.webm', video: true }));
 const extensions = ['webm', 'mp4', 'gif', 'png', 'jpg', 'jpeg', 'webp'];
 const defaults = { enabled: true, side: 'right', mode: 'ordered', duration: 20, interval: 300, queue: bundled.map(b => b.id) };
@@ -36,12 +41,16 @@ function createAdvertising(dir) {
       queue: (Array.isArray(input.queue) ? input.queue : defaults.queue).filter(id => ids.has(id)),
     };
   }
-  let config = normalize(saved?.config || defaults);
+  const previousQueue = saved?.config?.queue;
+  const hadOriginalDefaultQueue = saved?.version === undefined &&
+    Array.isArray(previousQueue) && previousQueue.length === originalBanners.length &&
+    originalBanners.every(([id], index) => previousQueue[index] === id);
+  let config = normalize(hadOriginalDefaultQueue ? { ...saved.config, queue: defaults.queue } : saved?.config || defaults);
   const state = () => ({ ...config, queue: [...config.queue], library: library() });
   function persist(next, files) {
     fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
     const tmp = settingsFile + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ config: next, uploads: files }, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, config: next, uploads: files }, null, 2));
     fs.renameSync(tmp, settingsFile);
     config = next;
     uploads = files;
