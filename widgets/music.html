@@ -10,12 +10,11 @@
   <body class="widget-page widget-page--music">
     <section class="music-widget" hidden>
       <div id="musicNowTitle" class="music-widget__title-strip" hidden></div>
-      <iframe id="musicPlayer" class="music-widget__player" title="Музыкальный плеер" allow="clipboard-write; autoplay; encrypted-media; fullscreen" allowtransparency="true" allowfullscreen hidden></iframe>
+      <iframe id="musicPlayer" class="music-widget__player" data-vk-sdk="https://vk.com/js/api/videoplayer.js" title="Музыкальный плеер" allow="clipboard-write; autoplay; encrypted-media; fullscreen" allowtransparency="true" allowfullscreen hidden></iframe>
       <div id="musicQueueTitle" class="music-widget__queue-title" hidden>Очередь</div>
       <ul id="musicQueue" class="music-widget__queue" hidden></ul>
     </section>
-    <script src="https://vk.com/js/api/videoplayer.js"></script>
     <script src="/socket.io/socket.io.js"></script>
-    <script src="./music.js?v=10"></script>
+    <script src="./music.js?v=11"></script>
   </body>
 </html>

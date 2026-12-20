@@ -3385,6 +3385,16 @@ function createLocalServer() {
       markMusicStarted(payload?.id);
     });
 
+    socket.on('music:failed', (payload) => {
+      const item = musicQueue.find(entry => entry.id === payload?.id && entry.status === 'ready');
+      if (!item) return;
+      item.status = 'rejected';
+      item.reason = payload.reason === 'timeout' ? 'Плеер не запустился за 45 секунд'
+        : payload.reason === 'embed' ? 'Автор запретил воспроизведение во встроенном плеере'
+        : 'Видео недоступно для воспроизведения';
+      broadcastMusicQueue();
+    });
+
     socket.on('music:played', (payload) => {
       markMusicPlayed(payload?.id);
     });
@@ -4299,7 +4309,7 @@ async function enqueueMusicDonation(donation, url, options = {}) {
 }
 
 function markMusicStarted(id) {
-  if (!id) {
+  if (!id || !musicQueue.some(item => item.id === id && item.status === 'ready')) {
     return;
   }
 

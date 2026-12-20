@@ -807,13 +807,14 @@ let obsSourceActive = true;
 
 function syncObsPlaybackState(target) {
   const frames = target ? [target] : [...(streamEmbeddedWidgets?.querySelectorAll('.stream-embedded-widget--music') || [])];
-  const allowed = obsSourceVisible && obsSourceActive;
+  const allowed = obsSourceVisible && obsSourceActive && !(window.obsstudio && document.hidden);
 
   frames.forEach((frame) => {
     frame.contentWindow?.postMessage({ type: 'tchat:obs-playback', allowed }, window.location.origin);
   });
 }
 
+document.addEventListener('visibilitychange', () => syncObsPlaybackState());
 window.addEventListener('obsSourceVisibleChanged', (event) => {
   obsSourceVisible = event.detail?.visible !== false;
   syncObsPlaybackState();

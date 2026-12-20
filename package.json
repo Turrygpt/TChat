@@ -1,6 +1,6 @@
 {
   "name": "tchat",
-  "version": "1.5.23",
+  "version": "1.5.24",
   "description": "Standalone-агрегатор стримерских чатов и OBS-виджетов.",
   "main": "main.js",
   "scripts": {
@@ -12,6 +12,7 @@
     "dist:publish": "electron-builder --win --publish always",
     "pack": "electron-builder --dir",
     "release": "node deploy/release.js",
+    "test:music": "node --test scripts/music-playback.test.js",
     "test:twitch": "node scripts/test-twitch-subscriptions.js",
     "test:chat-keepalive": "node --test scripts/chat-keepalive.test.js && node scripts/test-chat-keepalive-integration.js",
     "test:twitch-followers": "node --test scripts/twitch-followers.test.js && node scripts/test-twitch-followers-integration.js",

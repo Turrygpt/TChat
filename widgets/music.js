@@ -8,9 +8,13 @@ const musicQueue = document.querySelector('#musicQueue');
 let queue = [];
 let currentId = '';
 let playTimer = null;
+let playRetryTimer = null;
+let startTimeout = null;
+let playbackConfirmed = false;
 let finalizeTimer = null;
 let youtubeProgressTimer = null;
 let vkVideoPlayer = null;
+let vkSdkLoading = false;
 let kickedTrackId = '';
 let finishingTrackId = '';
 let vkSoundEnabled = false;
@@ -19,16 +23,21 @@ let rutubeSoundRetryTimers = [];
 let vkSoundRetryTimers = [];
 let playbackStartedAt = 0;
 let lastKnownDuration = 0;
-const knownReadyIds = new Set();
+let queueRevision = 0;
 let musicVolumePercent = 50;
 const MUSIC_LEADER_KEY = 'tchat.music.leader';
 const TRACK_END_GUARD_MS = 3000;
+const START_TIMEOUT_MS = 45000;
 let maxTrackSeconds = 6 * 60;
 const LEADER_TTL_MS = 5000;
 const isEmbeddedPlayer = new URLSearchParams(window.location.search).get('embedded') === '1';
 const playerInstanceId = `music-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 let canPlayAudio = false;
-let obsPlaybackAllowed = true;
+const insideOverlay = isEmbeddedPlayer && window.parent !== window;
+let overlayAllowsPlayback = !insideOverlay;
+let obsVisible = true;
+let obsActive = true;
+let obsPlaybackAllowed = overlayAllowsPlayback;
 let leaderHeartbeatTimer = null;
 let startingTrackId = '';
 let youtubeSoundConfirmed = false; // плеер сам подтвердил, что звук включён
@@ -46,7 +55,11 @@ function readPlaybackLeader() {
 }
 
 function writePlaybackLeader(record) {
-  localStorage.setItem(MUSIC_LEADER_KEY, JSON.stringify(record));
+  try {
+    localStorage.setItem(MUSIC_LEADER_KEY, JSON.stringify(record));
+  } catch {
+    // В источнике без доступа к хранилищу остаётся управление видимостью OBS.
+  }
 }
 
 // Играет только один плеер на весь браузер — кто владеет ключом лидера. Раньше
@@ -79,7 +92,11 @@ function releasePlaybackLeadership() {
 
   // Освобождаем место сразу, иначе после перезагрузки страницы новый плеер
   // ждал бы истечения TTL — пять секунд тишины на ровном месте.
-  localStorage.removeItem(MUSIC_LEADER_KEY);
+  try {
+    localStorage.removeItem(MUSIC_LEADER_KEY);
+  } catch {
+    // Запись истечёт по TTL.
+  }
 }
 
 function refreshPlaybackLeadership() {
@@ -110,43 +127,45 @@ function initPlaybackLeader() {
   });
 }
 
-function loadInitialState() {
-  const bootstrap = () => {
-    fetch('/music/state')
-      .then((response) => response.json())
-      .then(renderMusicState)
-      .catch(() => {});
-  };
-
-  if (socket.connected) {
-    bootstrap();
-  } else {
-    socket.once('connect', bootstrap);
+async function loadMusicState() {
+  // За время запроса по сокету уже может прийти более свежая очередь.
+  const revision = ++queueRevision;
+  try {
+    const state = await (await fetch('/music/state', { cache: 'no-store' })).json();
+    if (revision === queueRevision) renderMusicState(state);
+  } catch {
+    // Следующее обновление очереди или подключение восстановит состояние.
   }
 }
 
 initPlaybackLeader();
-loadInitialState();
+socket.on('connect', loadMusicState);
+if (socket.connected) loadMusicState();
 
 window.addEventListener('message', handlePlayerMessage);
 window.addEventListener('message', handleObsPlaybackMessage);
 window.addEventListener('obsSourceVisibleChanged', (event) => {
-  setObsPlaybackAllowed(event.detail?.visible !== false);
+  obsVisible = event.detail?.visible !== false;
+  syncPlaybackPermission();
 });
 window.addEventListener('obsSourceActiveChanged', (event) => {
-  setObsPlaybackAllowed(event.detail?.active !== false);
+  obsActive = event.detail?.active !== false;
+  syncPlaybackPermission();
 });
+document.addEventListener('visibilitychange', syncPlaybackPermission);
+syncPlaybackPermission();
 
 function handleObsPlaybackMessage(event) {
-  if (event.source !== window.parent || event.data?.type !== 'tchat:obs-playback') {
+  if (!insideOverlay || event.source !== window.parent || event.data?.type !== 'tchat:obs-playback') {
     return;
   }
 
-  setObsPlaybackAllowed(event.data.allowed !== false);
+  overlayAllowsPlayback = event.data.allowed !== false;
+  syncPlaybackPermission();
 }
 
-function setObsPlaybackAllowed(allowed) {
-  const nextAllowed = allowed !== false;
+function syncPlaybackPermission() {
+  const nextAllowed = overlayAllowsPlayback && obsVisible && obsActive && !(window.obsstudio && document.hidden);
   if (obsPlaybackAllowed === nextAllowed) {
     return;
   }
@@ -164,6 +183,7 @@ socket.on('music:play', (item) => {
     return;
   }
 
+  queueRevision++;
   upsertQueueItem(item);
 
   if (canPlayAudio && !currentId) {
@@ -182,6 +202,7 @@ function upsertQueueItem(item) {
 }
 
 function renderMusicState(state) {
+  queueRevision++;
   const limit = Number(state?.maxDurationSeconds);
   if (Number.isFinite(limit) && limit > 0) maxTrackSeconds = Math.min(limit, 6 * 60);
   const nextVolume = Number(state?.settings?.volume);
@@ -199,12 +220,6 @@ function renderMusicState(state) {
 
   if (currentId && !queue.some((item) => item.id === currentId && (item.status === 'ready' || item.status === 'playing') && !item.played)) {
     stopPlayback(false);
-  }
-
-  for (const item of queue) {
-    if (item.status === 'ready' && item.embedUrl) {
-      knownReadyIds.add(item.id);
-    }
   }
 
   renderQueue();
@@ -271,7 +286,7 @@ function startPlayback(item) {
     return;
   }
   lastKnownDuration = Number(item.duration) || 0;
-  socket.emit('music:started', { id: item.id });
+  playbackConfirmed = false;
   setNowTitle(decodeHtml(item.title || 'Музыкальная заявка'));
 
   musicPlayer.hidden = false;
@@ -281,19 +296,56 @@ function startPlayback(item) {
   musicPlayer.dataset.trackId = item.id;
   musicPlayer.dataset.embedUrl = embedUrl;
   musicPlayer.onload = () => {
+    if (currentId !== item.id) return;
     startingTrackId = '';
     // Для ютуба цепляемся к плееру сразу, не дожидаясь общей задержки в 900 мс:
     // чем раньше пойдут ответы infoDelivery, тем раньше снимем мут.
     if (isYouTubeItem(item)) {
       registerYouTubePlayerEvents();
+      requestPlayback();
       scheduleYouTubeSoundRetries();
     }
     finalizePlayback(item);
   };
 
   musicPlayer.src = embedUrl;
-
+  // Снятие мута само по себе не запускает остановленный плеер.
+  playRetryTimer = window.setInterval(requestPlayback, 2000);
+  startTimeout = window.setTimeout(() => failPlayback('timeout'), START_TIMEOUT_MS);
   schedulePlaybackDeadline(lastKnownDuration);
+}
+
+function requestPlayback() {
+  if (!currentId || playbackConfirmed || !canPlayAudio) return;
+  const item = { embedUrl: musicPlayer.src };
+  if (isYouTubeItem(item)) {
+    sendYouTubeCommand('playVideo');
+  } else if (isRutubeItem(item)) {
+    sendRutubeCommand('player:play', {});
+  } else if (isVkItem(item)) {
+    sendVkCommand('init');
+    sendVkCommand('play');
+  }
+}
+
+function confirmPlayback() {
+  if (!currentId || playbackConfirmed) return;
+  playbackConfirmed = true;
+  clearTimeout(startTimeout);
+  window.clearInterval(playRetryTimer);
+  playRetryTimer = null;
+  setNowTitle(decodeHtml(queue.find(item => item.id === currentId)?.title || 'Музыкальная заявка'));
+  socket.emit('music:started', { id: currentId });
+}
+
+function failPlayback(reason) {
+  if (!currentId || playbackConfirmed) return;
+  const item = queue.find(entry => entry.id === currentId);
+  // Другая сцена уже могла подтвердить запуск этого же трека.
+  if (!item || item.status === 'playing') return;
+  queue = queue.filter(entry => entry !== item);
+  socket.emit('music:failed', { id: item.id, reason });
+  stopPlayback(true);
 }
 
 function finishCurrentTrack() {
@@ -316,7 +368,7 @@ function finishCurrentTrack() {
 
 function setNowTitle(title = '') {
   const value = String(title || '').trim();
-  musicNowTitle.textContent = value ? `Сейчас играет: ${value}` : '';
+  musicNowTitle.textContent = value ? (playbackConfirmed ? `Сейчас играет: ${value}` : `Загрузка: ${value}`) : '';
   musicNowTitle.hidden = !value;
   syncWidgetVisibility();
 }
@@ -363,6 +415,7 @@ function trackPlaybackProgress(currentTime, duration) {
     return;
   }
 
+  if (currentTime > 0) confirmPlayback();
   if (Number.isFinite(duration) && duration > 0 && duration !== lastKnownDuration) {
     lastKnownDuration = duration;
     schedulePlaybackDeadline(duration);
@@ -416,7 +469,20 @@ function destroyVkVideoPlayer() {
 }
 
 function initVkVideoPlayer(item) {
-  if (!isVkItem(item) || typeof VK === 'undefined' || !VK?.VideoPlayer) {
+  if (!isVkItem(item)) return;
+  // Команды postMessage работают и без SDK. Его загружаем только для VK.
+  if (!window.VK?.VideoPlayer) {
+    if (vkSdkLoading || !musicPlayer.dataset.vkSdk) return;
+    vkSdkLoading = true;
+    const script = document.createElement('script');
+    script.src = musicPlayer.dataset.vkSdk;
+    script.onload = () => {
+      vkSdkLoading = false;
+      const active = queue.find(entry => entry.id === currentId);
+      if (window.VK?.VideoPlayer && active) initVkVideoPlayer(active);
+    };
+    script.onerror = () => { vkSdkLoading = false; };
+    document.head.appendChild(script);
     return;
   }
 
@@ -521,6 +587,7 @@ function registerYouTubePlayerEvents() {
 
   target.postMessage(JSON.stringify({ event: 'listening' }), '*');
   target.postMessage(JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }), '*');
+  sendYouTubeCommand('addEventListener', ['onError']);
 }
 
 function isTrackEndEvent(data) {
@@ -601,8 +668,16 @@ function handlePlayerMessage(event) {
   }
 
   if (isYouTubeItem({ embedUrl: musicPlayer.src })) {
+    if (data.event === 'onError') {
+      failPlayback([101, 150].includes(Number(data.info)) ? 'embed' : 'unavailable');
+      return;
+    }
     // onReady и переход в PLAYING (1) — самые ранние моменты, когда плеер
     // гарантированно принимает команды.
+    if (data.event === 'onReady') requestPlayback();
+    if ((data.event === 'onStateChange' && Number(data.info) === 1) || data.info?.playerState === 1) {
+      confirmPlayback();
+    }
     if (data.event === 'onReady' || (data.event === 'onStateChange' && Number(data.info) === 1)) {
       enableYouTubeSound();
     }
@@ -621,6 +696,10 @@ function handlePlayerMessage(event) {
   }
 
   if (isRutubeItem({ embedUrl: musicPlayer.src })) {
+    if (data.type === 'player:error') {
+      failPlayback('unavailable');
+      return;
+    }
     if (data.type === 'player:durationChange') {
       trackPlaybackProgress(0, Number(data.data?.duration));
     } else if (data.type === 'player:currentTime') {
@@ -628,9 +707,9 @@ function handlePlayerMessage(event) {
       if (!currentId) return;
     } else if (data.type === 'player:ready' || data.type === 'player:init') {
       startRutubePlayback();
-    } else if (data.type === 'player:playStart') {
-      enableRutubeSound(true);
-    } else if (data.type === 'player:changeState' && String(data.data?.state || '').toLowerCase() === 'playing') {
+    } else if (data.type === 'player:playStart' ||
+        (data.type === 'player:changeState' && String(data.data?.state || '').toLowerCase() === 'playing')) {
+      confirmPlayback();
       enableRutubeSound(true);
     } else if (data.type === 'player:volumeChange' && data.data?.muted) {
       enableRutubeSound(true);
@@ -639,6 +718,15 @@ function handlePlayerMessage(event) {
 
   if (isVkItem({ embedUrl: musicPlayer.src })) {
     const vkEvent = String(data.event || '').toLowerCase();
+    if (vkEvent === 'error') {
+      failPlayback('unavailable');
+      return;
+    }
+    if (vkEvent === 'started' || vkEvent === 'resumed') confirmPlayback();
+    if (!vkVideoPlayer && vkEvent === 'timeupdate') {
+      trackPlaybackProgress(Number(data.time ?? data.currentTime), Number(data.duration));
+      if (!currentId) return;
+    }
     if (vkEvent === 'inited' || vkEvent === 'started' || vkEvent === 'resumed' || vkEvent === 'autoplaysoundprohibited') {
       enableVkSound();
     }
@@ -655,6 +743,10 @@ function handlePlayerMessage(event) {
 }
 
 function stopPlayback(continueQueue) {
+  clearTimeout(startTimeout);
+  window.clearInterval(playRetryTimer);
+  playRetryTimer = null;
+  playbackConfirmed = false;
   clearTimeout(playTimer);
   clearTimeout(finalizeTimer);
   clearYouTubeProgressPolling();
