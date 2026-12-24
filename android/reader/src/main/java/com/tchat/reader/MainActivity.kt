@@ -66,7 +66,15 @@ class MainActivity : ComponentActivity() {
                     when (source) {
                         Source.DONATION_ALERTS -> if (token.isNotEmpty()) put(source, donationNotice)
                         Source.DONATE_PAY -> if (settings.donatePayKey.isNotEmpty()) put(source, model.notices[source])
-                        else -> if (source.platform in settings.channels) put(source, model.notices[source])
+                        else -> {
+                            val addresses = source.platform?.let { settings.channels[it] }.orEmpty()
+                            if (addresses.isNotEmpty()) {
+                                val states = addresses.map { model.channelNotices[ReaderChannel(source, it)] ?: "Подключение…" }
+                                val connected = states.count { it.isBlank() }
+                                put(source, if (addresses.size == 1) states.first()
+                                    else "Подключено каналов: $connected из ${addresses.size}")
+                            }
+                        }
                     }
                 }
             }.mapValues { (_, value) -> value?.ifBlank { "Подключено" } ?: "Подключение…" }
@@ -84,6 +92,7 @@ class MainActivity : ComponentActivity() {
                                     donationNotice = donationNotice,
                                     authorizing = authorizing,
                                     twitchEventNotice = model.twitchEventNotice,
+                                    channelNotices = model.channelNotices,
                                     onAuthorize = { id -> model.authorize(id) { startActivity(Intent(Intent.ACTION_VIEW, it)) } },
                                     onDisconnect = model.donationAlerts::disconnect,
                                     onCancelLogin = model.donationAlerts::cancelAuthorization,
@@ -92,7 +101,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             } else {
                                 screenState.SaveableStateProvider("feed") {
-                                    FeedScreen(model.feed.items, statuses, model.viewers, model.filters, model::updateFilters,
+                                    val viewers = if (settings.useDesktop) model.viewers else model.channelViewers.entries
+                                        .groupBy({ it.key.source }, { it.value }).mapValues { (_, counts) -> counts.sum() }
+                                    FeedScreen(model.feed.items, statuses, viewers, model.filters, model::updateFilters,
                                         model.fontSize, model::saveFont,
                                         donationAction = if (settings.useDesktop) null else ({
                                             when {

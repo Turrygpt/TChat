@@ -1026,10 +1026,11 @@ function normalizeGiveawayWidget(widget = {}) {
 function normalizeDonationGiveawayParticipant(participant = {}) {
   const user = String(participant.user || '').trim().slice(0, 120);
   return {
-    key: user.toLowerCase(),
+    key: String(participant.key || user.toLowerCase()),
     user,
     source: participant.source === 'manual' ? 'manual' : 'donation',
     joinedAt: String(participant.joinedAt || new Date().toISOString()),
+    donationRef: String(participant.donationRef || ''),
   };
 }
 
@@ -1038,11 +1039,10 @@ function normalizeDonationGiveawayWidget(widget = {}) {
   const participants = (Array.isArray(widget.participants) ? widget.participants : [])
     .map(normalizeDonationGiveawayParticipant)
     .filter((participant) => {
-      if (!participant.key || participantKeys.has(participant.key)) return false;
+      if (!participant.user || participantKeys.has(participant.key)) return false;
       participantKeys.add(participant.key);
       return true;
-    })
-    .slice(0, 10000);
+    });
   const status = ['idle', 'running', 'paused', 'finished'].includes(widget.status) ? widget.status : 'idle';
 
   return {
@@ -1051,6 +1051,7 @@ function normalizeDonationGiveawayWidget(widget = {}) {
     status,
     startedAt: String(widget.startedAt || ''),
     participants,
+    removedDonationParticipants: Array.isArray(widget.removedDonationParticipants) ? widget.removedDonationParticipants : [],
     winner: status === 'finished' ? participants.find((participant) => participant.key === widget.winner?.key) || null : null,
     revealId: status === 'finished' ? String(widget.revealId || '') : '',
   };
@@ -1598,7 +1599,7 @@ function defaultWidgetPosition(type) {
 
 function getStreamWidgetsPayload() {
   return {
-    items: streamWidgets,
+    items: streamWidgets.map(({ removedDonationParticipants, ...widget }) => widget),
     poll: activePoll,
     giveawayLog: giveawayWinnerLog.slice(-50).reverse(),
     urls: {
@@ -1674,25 +1675,70 @@ function finishDonationGiveaway(id) {
   });
 }
 
-function appendDonationGiveawayParticipant(widgetId, nickname, source = 'manual') {
+function appendDonationGiveawayParticipant(widgetId, nickname, source = 'manual', donationRef = '', createdAt = '') {
   const widget = getDonationGiveawayWidget(widgetId);
   const user = String(nickname || '').trim().slice(0, 120);
   if (!widget || !user || widget.status === 'finished') return false;
 
-  const key = user.toLowerCase();
-  if (widget.participants.length >= 10000 || widget.participants.some((participant) => participant.key === key)) return false;
+  const sameName = (participant) => participant.user.toLowerCase() === user.toLowerCase();
+  if (donationRef) {
+    if ([...widget.participants, ...widget.removedDonationParticipants]
+      .some((participant) => participant.donationRef === donationRef)) return false;
+
+    // Old lists used the original nickname as a key and stored no payment ID.
+    // Match one payment that already existed when the old entry was added.
+    const donatedAt = Date.parse(createdAt);
+    for (const list of ['participants', 'removedDonationParticipants']) {
+      const legacy = widget[list].find((participant) => participant.source === 'donation' &&
+        !participant.donationRef && participant.key === user.toLowerCase() &&
+        donatedAt <= Date.parse(participant.joinedAt));
+      if (legacy) {
+        updateStreamWidget(widget.id, {
+          [list]: widget[list].map((participant) =>
+            participant === legacy ? { ...participant, donationRef } : participant),
+        });
+        return true;
+      }
+    }
+  } else if (widget.participants.some(sameName)) {
+    return false;
+  }
 
   updateStreamWidget(widget.id, {
     participants: [
       ...widget.participants,
-      { key, user, source, joinedAt: new Date().toISOString() },
+      { key: crypto.randomUUID(), user, source, donationRef, joinedAt: new Date().toISOString() },
     ],
   });
   return true;
 }
 
+function changeDonationGiveawayParticipant({ id, key, nickname } = {}) {
+  const widget = getDonationGiveawayWidget(id);
+  if (!widget) throw new Error('Розыгрыш по донатам не найден.');
+  if (widget.status === 'finished') throw new Error('Розыгрыш завершён.');
+  const participant = widget.participants.find((item) => item.key === key);
+  if (!participant) throw new Error('Участник не найден.');
+
+  if (nickname === null) {
+    return updateStreamWidget(widget.id, {
+      participants: widget.participants.filter((item) => item !== participant),
+      removedDonationParticipants: participant.source === 'donation'
+        ? [...widget.removedDonationParticipants, participant]
+        : widget.removedDonationParticipants,
+    });
+  }
+
+  const user = String(nickname || '').trim().slice(0, 120);
+  if (!user) throw new Error('Введите ник участника.');
+  return updateStreamWidget(widget.id, {
+    participants: widget.participants.map((item) => item === participant ? { ...item, user } : item),
+  });
+}
+
 function registerDonationGiveawayDonor(donation = {}, { fromHistory = false } = {}) {
   if (donation.isTest) return;
+  const ref = donation.id ? JSON.stringify([donation.source || 'direct', String(donation.id)]) : '';
   streamWidgets
     .filter((widget) => widget.type === 'donation-giveaway' && widget.status === 'running')
     .forEach((widget) => {
@@ -1703,7 +1749,8 @@ function registerDonationGiveawayDonor(donation = {}, { fromHistory = false } = 
         const firstSecond = Math.floor(startedAt / 1000) * 1000;
         if (!Number.isFinite(donatedAt) || !Number.isFinite(firstSecond) || donatedAt < firstSecond) return;
       }
-      appendDonationGiveawayParticipant(widget.id, donation.username, 'donation');
+      const nickname = ref ? String(donation.username || '').trim() || 'Аноним' : donation.username;
+      appendDonationGiveawayParticipant(widget.id, nickname, 'donation', ref, donation.createdAt);
     });
 }
 
@@ -4192,12 +4239,18 @@ function normalizeRaid(payload = {}) {
   };
 }
 
-function enqueueDonationAlert(donation, { registerDonor = true } = {}) {
+function enqueueDonationAlert(donation, { registerDonor = true, fromHistory = false } = {}) {
   const normalizedDonation = normalizeDonation(donation);
   publishChatEvent('donation', { ...normalizedDonation, source: donation?.source || '' });
   addDonationToGoal(normalizedDonation.amount);
-  if (registerDonor && String(donation?.username || '').trim()) {
-    registerDonationGiveawayDonor({ ...normalizedDonation, username: donation.username });
+  if (registerDonor) {
+    registerDonationGiveawayDonor({
+      ...normalizedDonation,
+      id: donation.id || donation.alertId || crypto.randomUUID(),
+      source: donation.source,
+      username: donation.username,
+      createdAt: donation.createdAt,
+    }, { fromHistory });
   }
   const musicLinks = extractMusicLinks(normalizedDonation.message || '');
   normalizedDonation.isMusic = musicLinks.length > 0;
@@ -5257,12 +5310,13 @@ function normalizeDonationAlert(item = {}) {
 
   return {
     id: String(item.id || item.alert_id || item.created_at || ''),
-    username: item.username || item.name || item.user?.name || 'Зритель',
+    username: String(item.username || item.name || item.user?.name || '').trim() || 'Зритель',
     amount,
     currency: item.currency || item.currency_code || 'RUB',
     message: item.message || '',
     createdAt,
     isNew: false,
+    source: 'donationalerts',
   };
 }
 
@@ -6415,7 +6469,8 @@ app.whenReady().then(async () => {
   donatepay.init({
     storageDir: path.join(app.getPath('userData'), 'settings'),
     // Донат из любого источника идёт в общую воронку: алерты, сбор, музыка, чат.
-    onDonation: (donation) => enqueueDonationAlert({ ...donation, showInChat: true }),
+    onDonation: (donation, options) => enqueueDonationAlert({ ...donation, showInChat: true }, options),
+    onDonationHistory: (donation) => registerDonationGiveawayDonor(donation, { fromHistory: true }),
     onStatus: () => broadcastDonationSources(),
   });
 
@@ -7471,6 +7526,8 @@ ipcMain.handle('giveaway:reset', (_event, payload) => resetGiveaway(payload?.id)
 ipcMain.handle('giveaway:reset-all', () => resetAllGiveaways());
 
 ipcMain.handle('donation-giveaway:finish', (_event, payload) => finishDonationGiveaway(payload?.id));
+
+ipcMain.handle('donation-giveaway:change-participant', (_event, payload) => changeDonationGiveawayParticipant(payload));
 
 ipcMain.handle('donation-giveaway:add-participant', (_event, payload) => {
   const widget = getDonationGiveawayWidget(payload?.id);

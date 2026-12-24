@@ -247,6 +247,9 @@
     addDonationGiveawayParticipant: function (p) {
       return invoke('donation-giveaway:add-participant', p);
     },
+    changeDonationGiveawayParticipant: function (p) {
+      return invoke('donation-giveaway:change-participant', p);
+    },
 
     // countdown
     adjustCountdown: function (p) {

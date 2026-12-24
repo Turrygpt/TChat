@@ -85,8 +85,8 @@ class ReaderTest {
         }
     }
 
-    @Test fun canConfigureThreeChannelsAndRejectInvalidLinks() {
-        var saved: Map<ChatPlatform, String>? = null
+    @Test fun canConfigureMultipleChannelsPerPlatformAndRejectInvalidLinks() {
+        var saved: Map<ChatPlatform, List<String>>? = null
         compose.setContent {
             MaterialTheme(colorScheme = ReaderColors) {
                 SourceSettings(ReaderSettings(emptyMap(), ""), emptyMap(), "", false, "Вход не выполнен", false,
@@ -94,21 +94,43 @@ class ReaderTest {
                     onBack = {})
             }
         }
-        fun field(label: String) = compose.onNode(hasSetTextAction() and hasText(label))
+        fun field(label: String) = compose.onNode(hasSetTextAction() and hasText(label)).performScrollTo()
         field("VK Видео Live").performTextInput("https://live.vkvideo.ru/test_vk")
         field("Twitch").performTextInput("https://example.com/wrong")
         compose.onNodeWithText("Сохранить").assertIsNotEnabled()
         field("Twitch").performTextReplacement("https://www.twitch.tv/ReaderTest")
         field("YouTube").performTextInput("https://www.youtube.com/watch?v=abcdefghijk")
+        for ((label, second) in listOf("VK Видео Live" to "another_vk", "Twitch" to "another_twitch", "YouTube" to "@another")) {
+            compose.onNodeWithText("Добавить канал · $label").performScrollTo().performClick()
+            field("$label 2").performTextInput(second)
+        }
         compose.onNodeWithText("Сохранить").performClick()
         compose.runOnIdle { assertEquals(mapOf(
-            ChatPlatform.VK to "test_vk", ChatPlatform.TWITCH to "readertest", ChatPlatform.YOUTUBE to "abcdefghijk",
+            ChatPlatform.VK to listOf("test_vk", "another_vk"),
+            ChatPlatform.TWITCH to listOf("readertest", "another_twitch"),
+            ChatPlatform.YOUTUBE to listOf("abcdefghijk", "@another"),
         ), saved) }
         field("VK Видео Live").performTextClearance()
         field("Twitch").performTextClearance()
         field("YouTube").performTextClearance()
+        field("VK Видео Live 2").performTextClearance()
+        field("Twitch 2").performTextClearance()
+        field("YouTube 2").performTextClearance()
         compose.onNodeWithText("Сохранить").performClick()
-        compose.runOnIdle { assertEquals(emptyMap<ChatPlatform, String>(), saved) }
+        compose.runOnIdle { assertEquals(emptyMap<ChatPlatform, List<String>>(), saved) }
+    }
+
+    @Test fun snapshotsAndMessageIdsAreIndependentPerChannel() {
+        val messages = parseVkChatPage("""{"data":[{"id":7,"createdAt":1760000000,"author":{"displayName":"Ольга"},
+            "data":[{"type":"text","content":"Сообщение VK"}]}]}""")
+        val feed = ReaderFeed()
+        feed.update(Source.VK, messages, replace = true, channel = "first")
+        feed.update(Source.VK, messages, replace = true, channel = "second")
+        assertEquals(setOf("first", "second"), feed.items.map { it.channel }.toSet())
+        feed.update(Source.VK, emptyList(), replace = true, channel = "first")
+        assertEquals("second", feed.items.single().channel)
+        feed.clear(Source.VK, "second")
+        assertTrue(feed.items.isEmpty())
     }
 
     @Test fun youtubeFindsNewBroadcastAndReadsChatAndPaidSticker() = runBlocking {

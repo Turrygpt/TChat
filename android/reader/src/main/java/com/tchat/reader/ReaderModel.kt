@@ -22,6 +22,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -40,26 +41,29 @@ internal enum class Source(val label: String, val platform: ChatPlatform? = null
 }
 
 internal const val HIGHLIGHT_DURATION_MS = 30_000L
-internal data class FeedItem(val source: Source, val message: ChatMessage, val arrival: Long = 0, val highlightUntil: Long = 0)
+internal data class ReaderChannel(val source: Source, val address: String = "")
+internal data class FeedItem(val source: Source, val message: ChatMessage, val arrival: Long = 0, val highlightUntil: Long = 0,
+    val channel: String = "")
 
 internal class ReaderFeed(private val elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val wallTime: () -> Long = System::currentTimeMillis) {
-    private val pages = mutableStateMapOf<Source, List<FeedItem>>()
-    private val seenEvents = mutableMapOf<Source, LinkedHashMap<String, Long>>()
+    private val pages = mutableStateMapOf<ReaderChannel, List<FeedItem>>()
+    private val seenEvents = mutableMapOf<ReaderChannel, LinkedHashMap<String, Long>>()
     private val startedAt = wallTime()
     private var sequence = 0L
     private val newestFirst = compareByDescending<FeedItem> { it.message.timeMillis }.thenByDescending { it.arrival }
     val items by derivedStateOf { pages.values.flatten().sortedWith(newestFirst) }
 
-    fun update(source: Source, batch: List<ChatMessage>, replace: Boolean, history: Boolean = false) {
-        val previous = pages[source].orEmpty().associateBy { it.message.key }
+    fun update(source: Source, batch: List<ChatMessage>, replace: Boolean, history: Boolean = false, channel: String = "") {
+        val origin = ReaderChannel(source, channel)
+        val previous = pages[origin].orEmpty().associateBy { it.message.key }
         val result = if (replace) mutableMapOf() else previous.toMutableMap()
         // History pages arrive newest first. Live action batches arrive in publication order.
         val distinct = batch.distinctBy(ChatMessage::key)
         val snapshot = replace || source == Source.DONATE_PAY || source == Source.DONATION_ALERTS
         val incoming = if (snapshot) distinct.asReversed() else distinct
-        val firstSnapshot = snapshot && source !in pages
-        val seen = seenEvents.getOrPut(source) { linkedMapOf() }
+        val firstSnapshot = snapshot && origin !in pages
+        val seen = seenEvents.getOrPut(origin) { linkedMapOf() }
         for (message in incoming) {
             val old = previous[message.key]
             val highlight = when (message.kind) {
@@ -69,18 +73,22 @@ internal class ReaderFeed(private val elapsed: () -> Long = android.os.SystemClo
                 }
                 else -> 0L
             }
-            result[message.key] = FeedItem(source, message, old?.arrival ?: ++sequence, old?.highlightUntil ?: highlight)
+            result[message.key] = FeedItem(source, message, old?.arrival ?: ++sequence, old?.highlightUntil ?: highlight, channel)
         }
         while (seen.size > 500) seen.remove(seen.keys.first())
-        pages[source] = result.values.sortedWith(newestFirst).take(200)
+        pages[origin] = result.values.sortedWith(newestFirst).take(200)
     }
 
-    fun clear(source: Source) { pages.remove(source); seenEvents.remove(source) }
+    fun clear(source: Source, channel: String = "") {
+        val origin = ReaderChannel(source, channel)
+        pages.remove(origin)
+        seenEvents.remove(origin)
+    }
     fun clear() { pages.clear(); seenEvents.clear() }
 }
 
 internal data class ReaderSettings(
-    val channels: Map<ChatPlatform, String>,
+    val channels: Map<ChatPlatform, List<String>>,
     val donatePayKey: String,
     val twitchToken: String = "",
     val desktopUrl: String = "",
@@ -91,7 +99,11 @@ internal data class ReaderSettings(
 internal class ReaderModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("reader", Context.MODE_PRIVATE)
     private val saved = MutableStateFlow(ReaderSettings(
-        ChatPlatform.entries.mapNotNull { p -> prefs.getString(p.name, null)?.let(p::normalize)?.let { p to it } }.toMap(),
+        ChatPlatform.entries.mapNotNull { platform ->
+            val addresses = prefs.getString("${platform.name}Channels", null)?.lines()
+                ?: listOfNotNull(prefs.getString(platform.name, null))
+            addresses.mapNotNull(platform::normalize).distinct().takeIf { it.isNotEmpty() }?.let { platform to it }
+        }.toMap(),
         prefs.getString("donatePayKey", "").orEmpty(),
         prefs.getString("twitchToken", "").orEmpty(),
         prefs.getString("desktopUrl", "").orEmpty(),
@@ -100,7 +112,7 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
     ))
     val settings = saved.asStateFlow()
     val feed = ReaderFeed()
-    private val resume = mutableMapOf<ChatPlatform, ChatResumeState>()
+    private val resume = mutableMapOf<ReaderChannel, ChatResumeState>()
     val updater = ReaderUpdater(application, viewModelScope)
     var fontSize by androidx.compose.runtime.mutableFloatStateOf(prefs.getFloat("fontSize", 16f).coerceIn(MIN_FONT, MAX_FONT))
         private set
@@ -110,6 +122,8 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
     }
     val notices = mutableStateMapOf<Source, String>()
     val viewers = mutableStateMapOf<Source, Long>()
+    val channelNotices = mutableStateMapOf<ReaderChannel, String>()
+    val channelViewers = mutableStateMapOf<ReaderChannel, Long>()
     var twitchEventNotice by mutableStateOf("")
         private set
     var filters by mutableStateOf(ChatFilters(
@@ -135,20 +149,28 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
             feed.clear()
             viewers.clear()
             notices.clear()
+            channelViewers.clear()
+            channelNotices.clear()
         }
-        if (next.twitchToken != saved.value.twitchToken || next.channels[ChatPlatform.TWITCH] != saved.value.channels[ChatPlatform.TWITCH]) {
+        if (next.useDesktop != saved.value.useDesktop || next.twitchToken != saved.value.twitchToken ||
+            next.channels[ChatPlatform.TWITCH]?.firstOrNull() != saved.value.channels[ChatPlatform.TWITCH]?.firstOrNull()) {
             twitchEventNotice = ""
         }
         edit.putBoolean("twitchHistory", next.twitchHistory)
         edit.putString("twitchToken", next.twitchToken).putString("desktopUrl", next.desktopUrl).putBoolean("useDesktop", next.useDesktop)
         for (source in Source.entries) {
             val platform = source.platform ?: continue
-            if (saved.value.channels[platform] != next.channels[platform]) {
-                edit.putString(platform.name, next.channels[platform])
-                resume.remove(platform)
-                feed.clear(source)
-                notices.remove(source)
-                viewers.remove(source)
+            val before = saved.value.channels[platform].orEmpty()
+            val after = next.channels[platform].orEmpty()
+            if (before != after) {
+                edit.putString("${platform.name}Channels", after.joinToString("\n")).remove(platform.name)
+                for (address in before - after.toSet()) {
+                    val origin = ReaderChannel(source, address)
+                    resume.remove(origin)
+                    feed.clear(source, address)
+                    channelNotices.remove(origin)
+                    channelViewers.remove(origin)
+                }
             }
         }
         if (saved.value.donatePayKey != next.donatePayKey) {
@@ -198,34 +220,27 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         for (source in Source.entries) {
             val platform = source.platform ?: continue
             launch {
-                settings.map { it.channels[platform] to (it.twitchHistory && platform == ChatPlatform.TWITCH) }.distinctUntilChanged().collectLatest { (address, historyEnabled) ->
-                    if (address == null) return@collectLatest
-                    notices[source] = "Подключение…"
-                    watchChatPlatform(platform, address, receiveMessages = true, economy = true,
-                        updates = ChatFeedUpdates(
-                            includeVkLikes = true,
-                            twitchHistory = historyEnabled,
-                            resume = resume.getOrPut(platform) { ChatResumeState() },
-                            messages = { batch, replace ->
-                                if (!settings.value.useDesktop && settings.value.channels[platform] == address) feed.update(source, batch, replace)
-                            },
-                            history = { batch ->
-                                if (!settings.value.useDesktop && settings.value.channels[platform] == address) feed.update(source, batch, false, history = true)
-                            },
-                            viewers = { count -> if (count == null) viewers.remove(source) else viewers[source] = count },
-                            notice = { if (settings.value.channels[platform] == address) notices[source] = it },
-                        ),
-                    )
+                val jobs = mutableMapOf<Pair<String, Boolean>, Job>()
+                settings.map { config ->
+                    if (config.useDesktop) emptySet() else config.channels[platform].orEmpty()
+                        .map { it to (config.twitchHistory && platform == ChatPlatform.TWITCH) }.toSet()
+                }.distinctUntilChanged().collect { channels ->
+                    for (key in jobs.keys - channels) jobs.remove(key)?.cancel()
+                    for ((address, historyEnabled) in channels - jobs.keys) {
+                        jobs[address to historyEnabled] = launch {
+                            watchChannel(source, platform, address, historyEnabled)
+                        }
+                    }
                 }
             }
         }
         launch {
-            settings.map { it.channels[ChatPlatform.TWITCH] to it.twitchToken }.distinctUntilChanged().collectLatest { (channel, token) ->
+            settings.map { it.channels[ChatPlatform.TWITCH]?.firstOrNull() to it.twitchToken }.distinctUntilChanged().collectLatest { (channel, token) ->
                 if (channel == null || token.isBlank()) return@collectLatest
                 twitchEventNotice = "Подключение к событиям…"
                 watchTwitchEvents(channel, token, message = {
-                    if (!settings.value.useDesktop && settings.value.channels[ChatPlatform.TWITCH] == channel && settings.value.twitchToken == token)
-                        feed.update(Source.TWITCH, listOf(it), replace = false)
+                    if (!settings.value.useDesktop && settings.value.channels[ChatPlatform.TWITCH]?.firstOrNull() == channel && settings.value.twitchToken == token)
+                        feed.update(Source.TWITCH, listOf(it), replace = false, channel = channel)
                 }, notice = { twitchEventNotice = it })
             }
         }
@@ -254,5 +269,35 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
                 })
             }
         }
+    }
+
+    private suspend fun watchChannel(source: Source, platform: ChatPlatform, address: String, historyEnabled: Boolean) {
+        val origin = ReaderChannel(source, address)
+        fun active(): Boolean {
+            val config = settings.value
+            return !config.useDesktop && address in config.channels[platform].orEmpty() &&
+                historyEnabled == (config.twitchHistory && platform == ChatPlatform.TWITCH)
+        }
+        if (!active()) return
+        channelNotices[origin] = "Подключение…"
+        watchChatPlatform(platform, address, receiveMessages = true, economy = true,
+            updates = ChatFeedUpdates(
+                includeVkLikes = true,
+                twitchHistory = historyEnabled,
+                resume = resume.getOrPut(origin) { ChatResumeState() },
+                messages = { batch, replace ->
+                    if (active()) feed.update(source, batch, replace, channel = address)
+                },
+                history = { batch ->
+                    if (active()) feed.update(source, batch, false, history = true, channel = address)
+                },
+                viewers = { count ->
+                    if (active()) {
+                        if (count == null) channelViewers.remove(origin) else channelViewers[origin] = count
+                    }
+                },
+                notice = { if (active()) channelNotices[origin] = it },
+            ),
+        )
     }
 }

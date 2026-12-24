@@ -240,9 +240,9 @@ private fun MessageList(messages: List<FeedItem>, font: Float, onSelect: (ChatMe
         snapshotFlow { if (list.isScrollInProgress) !list.canScrollBackward else null }
             .collect { atStart -> if (atStart != null) follow = atStart }
     }
-    LaunchedEffect(messages.first().message.key) { if (follow) list.requestScrollToItem(0) }
+    LaunchedEffect(messages.first().arrival) { if (follow) list.requestScrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 1.dp)) {
-        items(messages, key = { it.message.key }) { item -> MessageRow(item, font, onSelect) }
+        items(messages, key = { it.arrival }) { item -> MessageRow(item, font, onSelect) }
     }
 }
 
@@ -270,9 +270,12 @@ private fun MessageRow(item: FeedItem, font: Float, onSelect: (ChatMessage) -> U
         else -> ""
     }
     val source = item.source
-    val line = remember(message, source, colors, font) { buildAnnotatedString {
+    val line = remember(message, source, item.channel, colors, font) { buildAnnotatedString {
         appendInlineContent(PLATFORM_MARK, source.label)
         append('\u00A0')
+        if (item.channel.isNotEmpty()) withStyle(SpanStyle(color = colors.onSurfaceVariant, fontSize = (font * 0.87f).sp)) {
+            append("${item.channel} · ")
+        }
         withStyle(SpanStyle(color = nickColor(source, message.author, message.authorColor), fontWeight = FontWeight.SemiBold)) {
             append(message.author.ifBlank { "Аноним" })
         }

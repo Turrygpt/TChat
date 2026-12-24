@@ -145,6 +145,7 @@ contextBridge.exposeInMainWorld('tchat', {
   resetAllGiveaways: () => ipcRenderer.invoke('giveaway:reset-all'),
   finishDonationGiveaway: (payload) => ipcRenderer.invoke('donation-giveaway:finish', payload),
   addDonationGiveawayParticipant: (payload) => ipcRenderer.invoke('donation-giveaway:add-participant', payload),
+  changeDonationGiveawayParticipant: (payload) => ipcRenderer.invoke('donation-giveaway:change-participant', payload),
   adjustCountdown: (payload) => ipcRenderer.invoke('countdown:adjust', payload),
   setCountdown: (payload) => ipcRenderer.invoke('countdown:set', payload),
   startCountdown: (payload) => ipcRenderer.invoke('countdown:start', payload),

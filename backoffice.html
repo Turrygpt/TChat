@@ -377,6 +377,7 @@
         padding: 4px;
       }
 
+      [data-donation-giveaway-cancel-edit][hidden],
       .rule-preview[hidden],
       .rule-audio[hidden] {
         display: none;
@@ -5637,10 +5638,11 @@
               </label>
               ${finished ? '<p><strong data-donation-giveaway-winner></strong></p>' : `
                 <form class="compact-grid" data-donation-giveaway-form>
-                  <label class="field">Добавить участника вручную
+                  <label class="field"><span data-donation-giveaway-form-label>Добавить участника вручную</span>
                     <input data-donation-giveaway-nickname type="text" maxlength="120" placeholder="Ник зрителя" autocomplete="off" />
                   </label>
                   <button class="button" type="submit" data-donation-giveaway-add>Добавить ник</button>
+                  <button class="button button--ghost" type="button" data-donation-giveaway-cancel-edit hidden>Отмена</button>
                   <output class="muted" role="status" data-donation-giveaway-feedback></output>
                 </form>`}
               <div class="button-row">
@@ -5652,7 +5654,8 @@
               </div>
               <details data-donation-giveaway-list data-widget-id="${escapeHtml(widget.id)}">
                 <summary></summary>
-                <p class="muted" style="max-height: 160px; overflow: auto; overflow-wrap: anywhere;"></p>
+                <p class="muted" data-donation-giveaway-empty>Пока нет участников</p>
+                <ul style="max-height: 260px; overflow: auto; overflow-wrap: anywhere;"></ul>
               </details>
               <div class="button-row">
                 <button class="button button--ghost" type="button" data-toggle-selected></button>
@@ -5673,7 +5676,27 @@
           }
           const list = panel.querySelector('[data-donation-giveaway-list]');
           list.querySelector('summary').textContent = `Участники (${participants.length})`;
-          list.querySelector('p').textContent = participants.length ? participants.map((item) => item.user).join(', ') : 'Пока нет участников';
+          list.querySelector('[data-donation-giveaway-empty]').hidden = participants.length > 0;
+          const roster = list.querySelector('ul');
+          const rows = new Map([...roster.children].map((row) => [row.dataset.participantKey, row]));
+          for (const participant of participants) {
+            let row = rows.get(participant.key);
+            if (!row) {
+              row = document.createElement('li');
+              row.dataset.participantKey = participant.key;
+              row.innerHTML = finished ? '<span></span>' : `
+                <span></span>
+                <button class="button button--ghost" type="button" data-donation-giveaway-edit>Изменить</button>
+                <button class="button button--danger" type="button" data-donation-giveaway-remove>Удалить</button>
+              `;
+              roster.append(row);
+            }
+            row.querySelector('span').textContent = participant.user;
+            row.querySelector('[data-donation-giveaway-edit]')?.setAttribute('aria-label', `Изменить ник «${participant.user}»`);
+            row.querySelector('[data-donation-giveaway-remove]')?.setAttribute('aria-label', `Удалить «${participant.user}»`);
+            rows.delete(participant.key);
+          }
+          rows.forEach((row) => row.remove());
           panel.querySelector('[data-toggle-selected]').textContent = widget.enabled === false ? 'Показать виджет' : 'Скрыть виджет';
           return;
         }
@@ -6842,12 +6865,28 @@
       async function resetDonationGiveawayFromWorkspace(widgetId) {
         const current = widgetsState.items.find((item) => item.id === widgetId);
         if (current?.participants?.length && !window.confirm('Очистить список участников розыгрыша?')) return;
-        const payload = await window.tchat.updateWidget({ id: widgetId, status: 'idle', startedAt: '', participants: [] });
+        const payload = await window.tchat.updateWidget({
+          id: widgetId, status: 'idle', startedAt: '', participants: [], removedDonationParticipants: [],
+        });
         widgetsStudioState.textContent = 'Список очищен. Нажмите «Старт сбора», чтобы начать заново.';
         renderWidgetsState(payload);
       }
 
-      async function addDonationGiveawayNickname(widgetId, form) {
+      function setDonationGiveawayEditor(form, participant) {
+        form.dataset.editKey = participant?.key || '';
+        form.querySelector('[data-donation-giveaway-form-label]').textContent = participant ? 'Изменить ник участника' : 'Добавить участника вручную';
+        form.querySelector('[data-donation-giveaway-add]').textContent = participant ? 'Сохранить ник' : 'Добавить ник';
+        form.querySelector('[data-donation-giveaway-cancel-edit]').hidden = !participant;
+        form.querySelector('[data-donation-giveaway-feedback]').textContent = '';
+        const input = form.querySelector('[data-donation-giveaway-nickname]');
+        input.value = participant?.user || '';
+        if (participant) {
+          input.focus();
+          input.select();
+        }
+      }
+
+      async function submitDonationGiveawayNickname(widgetId, form) {
         const feedback = form.querySelector('[data-donation-giveaway-feedback]');
         const input = form.querySelector('[data-donation-giveaway-nickname]');
         const nickname = input?.value.trim() || '';
@@ -6857,6 +6896,16 @@
         }
 
         try {
+          const key = form.dataset.editKey;
+          if (key) {
+            const payload = await window.tchat.changeDonationGiveawayParticipant({ id: widgetId, key, nickname });
+            if (form.dataset.editKey === key) {
+              setDonationGiveawayEditor(form);
+              feedback.textContent = 'Ник сохранён.';
+            }
+            renderWidgetsState(payload);
+            return;
+          }
           const payload = await window.tchat.addDonationGiveawayParticipant({ id: widgetId, nickname });
           if (payload.participantAdded && input.value.trim() === nickname) input.value = '';
           feedback.textContent = payload.participantAdded
@@ -6864,7 +6913,7 @@
             : `Ник «${nickname}» уже есть в списке.`;
           renderWidgetsState(payload);
         } catch (error) {
-          feedback.textContent = error.message || 'Не удалось добавить ник.';
+          feedback.textContent = error.message || 'Не удалось сохранить ник.';
         }
       }
 
@@ -6897,7 +6946,7 @@
         if (!event.target.matches('[data-donation-giveaway-form]')) return;
         event.preventDefault();
         const widget = widgetsState.items.find((item) => item.id === selectedWorkspaceWidgetId);
-        if (widget?.type === 'donation-giveaway') void addDonationGiveawayNickname(widget.id, event.target);
+        if (widget?.type === 'donation-giveaway') void submitDonationGiveawayNickname(widget.id, event.target);
       });
 
       document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => switchTab(tab.dataset.tab)));
@@ -7041,6 +7090,33 @@
 
         if (donationGiveawayResetButton && selectedWorkspaceWidgetId) {
           void resetDonationGiveawayFromWorkspace(selectedWorkspaceWidgetId);
+          return;
+        }
+
+        const editDonor = event.target.closest('[data-donation-giveaway-edit]');
+        const removeDonor = event.target.closest('[data-donation-giveaway-remove]');
+        const cancelDonorEdit = event.target.closest('[data-donation-giveaway-cancel-edit]');
+        if (editDonor || removeDonor || cancelDonorEdit) {
+          const form = workspaceConfigurator.querySelector('[data-donation-giveaway-form]');
+          if (!form) return;
+          if (cancelDonorEdit) {
+            setDonationGiveawayEditor(form);
+            return;
+          }
+          const key = event.target.closest('[data-participant-key]')?.dataset.participantKey;
+          const widget = widgetsState.items.find((item) => item.id === selectedWorkspaceWidgetId);
+          const participant = widget?.participants?.find((item) => item.key === key);
+          if (!participant) return;
+          if (editDonor) {
+            setDonationGiveawayEditor(form, participant);
+          } else {
+            window.tchat.changeDonationGiveawayParticipant({ id: widget.id, key, nickname: null }).then((payload) => {
+              if (form.dataset.editKey === key) setDonationGiveawayEditor(form);
+              renderWidgetsState(payload);
+            }).catch((error) => {
+              widgetsStudioState.textContent = error.message || 'Не удалось удалить участника.';
+            });
+          }
           return;
         }
 

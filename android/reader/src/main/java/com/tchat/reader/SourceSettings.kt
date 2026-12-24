@@ -30,9 +30,12 @@ internal fun SourceSettings(
     onCancelLogin: () -> Unit,
     onSave: (ReaderSettings) -> Unit,
     onBack: () -> Unit,
+    channelNotices: Map<ReaderChannel, String> = emptyMap(),
 ) {
     val fields = ChatPlatform.entries.associateWith { platform ->
-        rememberSaveable(platform) { mutableStateOf(settings.channels[platform].orEmpty()) }
+        rememberSaveable(platform) {
+            mutableStateOf(ArrayList(settings.channels[platform].orEmpty().ifEmpty { listOf("") }))
+        }
     }
     var payKey by remember { mutableStateOf(settings.donatePayKey) }
     var twitchHistory by rememberSaveable { mutableStateOf(settings.twitchHistory) }
@@ -41,8 +44,11 @@ internal fun SourceSettings(
     var server by rememberSaveable { mutableStateOf(settings.desktopUrl) }
     val serverUrl = desktopAddress(server)
     var clientId by rememberSaveable { mutableStateOf(savedClientId) }
-    val channels = fields.mapNotNull { (platform, field) -> platform.normalize(field.value)?.let { platform to it } }.toMap()
-    val valid = if (useDesktop) serverUrl != null else fields.all { (platform, field) -> field.value.isBlank() || platform in channels }
+    val channels = fields.mapValues { (platform, field) -> field.value.mapNotNull(platform::normalize).distinct() }
+        .filterValues { it.isNotEmpty() }
+    val valid = if (useDesktop) serverUrl != null else fields.all { (platform, field) ->
+        field.value.all { it.isBlank() || platform.normalize(it) != null }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 8.dp, end = 12.dp, bottom = 6.dp),
@@ -70,28 +76,42 @@ internal fun SourceSettings(
                         else statuses[Source.TCHAT] ?: "Используйте IP компьютера, на котором открыт TChat.") })
             } else {
                 Text("Чаты", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Укажите нужные каналы. Очистите поле, чтобы отключить источник.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for (source in Source.entries) {
                     val platform = source.platform ?: continue
                     val field = fields.getValue(platform)
-                    val invalid = field.value.isNotBlank() && platform !in channels
-                    val saved = platform in channels && channels[platform] == settings.channels[platform]
-                    val hint = when {
-                        invalid -> "Проверьте адрес · ${platform.addressHint}"
-                        saved -> statuses[source].orEmpty()
-                        else -> platform.addressHint
+                    field.value.forEachIndexed { index, value ->
+                        val address = platform.normalize(value)
+                        val invalid = value.isNotBlank() && address == null
+                        val hint = when {
+                            invalid -> "Проверьте адрес · ${platform.addressHint}"
+                            address != null && address in settings.channels[platform].orEmpty() ->
+                                channelNotices[ReaderChannel(source, address)]?.ifBlank { "Подключено" } ?: "Подключение…"
+                            else -> platform.addressHint
+                        }
+                        OutlinedTextField(value, { next ->
+                            field.value = ArrayList(field.value).apply { set(index, next) }
+                        }, Modifier.fillMaxWidth(), singleLine = true, isError = invalid,
+                            label = { Text(if (index == 0) source.label else "${source.label} ${index + 1}") },
+                            supportingText = { Text(hint) },
+                            trailingIcon = if (field.value.size > 1) ({
+                                TextButton(onClick = {
+                                    field.value = ArrayList(field.value).apply { removeAt(index) }
+                                }) { Text("Убрать") }
+                            }) else null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                     }
-                    OutlinedTextField(field.value, { field.value = it }, Modifier.fillMaxWidth(),
-                        singleLine = true, isError = invalid, label = { Text(source.label) },
-                        supportingText = { Text(hint) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                    if (platform == ChatPlatform.TWITCH && field.value.isNotBlank()) {
+                    TextButton(onClick = { field.value = ArrayList(field.value).apply { add("") } }) {
+                        Text("Добавить канал · ${source.label}")
+                    }
+                    if (platform == ChatPlatform.TWITCH && field.value.any { it.isNotBlank() }) {
+                        val primary = channels[platform]?.firstOrNull()
                         TwitchHistorySetting(twitchHistory) { twitchHistory = it }
                         OutlinedTextField(twitchToken, { twitchToken = it }, Modifier.fillMaxWidth(), singleLine = true,
                             label = { Text("Токен Twitch для событий") }, visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            supportingText = { Text(if (saved && twitchToken == settings.twitchToken && twitchEventNotice.isNotEmpty())
-                                twitchEventNotice else "Для фолловеров нужно право moderator:read:followers, для наград — channel:read:redemptions. Для чата и рейдов достаточно имени канала.") })
+                            supportingText = { Text(if (primary == settings.channels[platform]?.firstOrNull() &&
+                                twitchToken == settings.twitchToken && twitchEventNotice.isNotEmpty()) twitchEventNotice
+                                else "Токен первого канала Twitch. Для фолловеров нужно право moderator:read:followers, для наград — channel:read:redemptions.") })
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)

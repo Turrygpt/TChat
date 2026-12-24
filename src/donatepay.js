@@ -44,6 +44,7 @@ const seenOrder = [];
 let primed = false;
 
 let onDonation = () => {};
+let onDonationHistory = () => {};
 let onStatus = () => {};
 
 function remember(id) {
@@ -212,36 +213,42 @@ async function fetchSocketToken(body, attempt = 0) {
 
 // DonatePay присылает донат в нескольких обёртках в зависимости от источника
 // (сокет, /transactions, /notifications), поэтому разбираем терпимо.
-function normalizeDonation(raw = {}) {
+function normalizeDonation(raw = {}, fromHistory = false) {
   const payload = raw.notification || raw.data?.notification || raw.data || raw;
-  const vars = payload.vars || payload.data || payload;
+  let vars = payload.vars || payload.data || payload;
+  if (typeof vars === 'string') {
+    try { vars = JSON.parse(vars) || {}; } catch { vars = {}; }
+  }
   const type = String(payload.type || vars.type || 'donation').toLowerCase();
-  if (type && !type.includes('donation')) {
+  if (!type.includes('donation') || (fromHistory && payload.status && payload.status !== 'success')) {
     return null;
   }
 
   const amount = Number(vars.sum ?? vars.amount ?? payload.sum ?? payload.amount ?? 0);
-  const id = String(payload.id ?? vars.id ?? payload.transaction_id ?? `dp-${Date.now()}`);
+  const id = String(payload.transaction_id ?? vars.transaction_id ?? payload.id ?? vars.id ?? (fromHistory ? '' : `dp-${Date.now()}`));
   const username = String(vars.name || vars.username || payload.name || 'Аноним').trim() || 'Аноним';
   const message = String(vars.comment ?? vars.message ?? payload.comment ?? '').trim();
   const currency = String(vars.currency || payload.currency || 'RUB').toUpperCase();
-  const createdAt = payload.created_at || payload.createdAt || new Date().toISOString();
+  const timestamp = String(payload.created_at || payload.createdAt || '').trim();
+  const createdAt = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(timestamp)
+    ? `${timestamp.replace(' ', 'T')}Z`
+    : timestamp || (fromHistory ? '' : new Date().toISOString());
 
-  if (!amount) {
+  if (!id || !Number.isFinite(amount) || amount <= 0) {
     return null;
   }
   return { id, username, amount, currency, message, createdAt, source: 'donatepay' };
 }
 
-function handleDonation(raw) {
-  const donation = normalizeDonation(raw);
+function handleDonation(raw, fromHistory = false) {
+  const donation = normalizeDonation(raw, fromHistory);
   if (!donation || !remember(donation.id)) {
     return;
   }
   lastEventAt = Date.now();
   emitStatus();
   try {
-    onDonation(donation);
+    onDonation(donation, { fromHistory });
   } catch (error) {
     console.error(`[donatepay] обработчик доната упал: ${error.message}`);
   }
@@ -249,24 +256,28 @@ function handleDonation(raw) {
 
 // --- опрос транзакций -------------------------------------------------------
 
+function rememberHistory(list) {
+  for (const item of list) {
+    const donation = normalizeDonation(item, true);
+    if (donation && remember(donation.id)) onDonationHistory(donation);
+  }
+  primed = true;
+}
+
 async function pollTransactions({ silent = false } = {}) {
   if (!config.apiKey) {
     return;
   }
   try {
-    const data = await apiGet('transactions', { limit: 20 });
+    const data = await apiGet('transactions', { limit: 20, type: 'donation', status: 'success' });
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
     if (!primed) {
-      for (const item of list) {
-        const donation = normalizeDonation(item);
-        if (donation) remember(donation.id);
-      }
-      primed = true;
+      rememberHistory(list);
       return;
     }
     // Идём от старых к новым, чтобы алерты играли в правильном порядке.
     for (const item of [...list].reverse()) {
-      handleDonation(item);
+      handleDonation(item, true);
     }
     if (!silent) {
       setError('');
@@ -283,15 +294,9 @@ async function pollTransactions({ silent = false } = {}) {
 async function primeSeen() {
   if (primed) return;
   try {
-    const data = await apiGet('transactions', { limit: 50 });
+    const data = await apiGet('transactions', { limit: 50, type: 'donation', status: 'success' });
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-    for (const item of list) {
-      const donation = normalizeDonation(item);
-      if (donation) {
-        remember(donation.id);
-      }
-    }
-    primed = true;
+    rememberHistory(list);
   } catch {
     /* первый успешный опрос запомнит историю без показа старых алертов */
   }
@@ -490,9 +495,12 @@ function stop() {
   return getState();
 }
 
-function init({ storageDir, onDonation: donationHandler, onStatus: statusHandler } = {}) {
+function init({ storageDir, onDonation: donationHandler, onDonationHistory: historyHandler, onStatus: statusHandler } = {}) {
   if (typeof donationHandler === 'function') {
     onDonation = donationHandler;
+  }
+  if (typeof historyHandler === 'function') {
+    onDonationHistory = historyHandler;
   }
   if (typeof statusHandler === 'function') {
     onStatus = statusHandler;

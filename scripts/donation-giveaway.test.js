@@ -13,7 +13,7 @@ function harness() {
     broadcastDonationAlertsState() {}, alerts: [], console,
     enqueueDonationAlert(donation) { state.alerts.push(donation); },
   });
-  for (const name of ['normalizeDonationGiveawayParticipant', 'normalizeDonationGiveawayWidget', 'getDonationGiveawayWidget', 'finishDonationGiveaway', 'chooseGiveawayWinners', 'appendDonationGiveawayParticipant', 'registerDonationGiveawayDonor', 'normalizeDonationAlert', 'syncDonationAlerts']) {
+  for (const name of ['normalizeDonationGiveawayParticipant', 'normalizeDonationGiveawayWidget', 'getDonationGiveawayWidget', 'finishDonationGiveaway', 'chooseGiveawayWinners', 'appendDonationGiveawayParticipant', 'changeDonationGiveawayParticipant', 'registerDonationGiveawayDonor', 'normalizeDonationAlert', 'syncDonationAlerts']) {
     const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
     const end = source.indexOf('\n}', start) + 2;
     assert.ok(start >= 0 && end > start, name);
@@ -43,18 +43,87 @@ test('first DonationAlerts sync recovers donors since start without replaying al
   state.rows = [
     { id: 'old', username: 'До розыгрыша', created_at: '2026-10-04T18:00:00Z' },
     { id: 'new', username: 'Первый', created_at: '2026-10-06T18:00:00Z' },
-    { id: 'duplicate', username: ' первый ', created_at: '2026-10-07T18:00:00Z' },
+    { id: 'another-payment', username: ' первый ', created_at: '2026-10-07T18:00:00Z' },
+    { id: 'new', username: 'Первый', created_at: '2026-10-06T18:00:00Z' },
   ];
   await vm.runInContext('syncDonationAlerts()', state);
-  assert.equal(state.streamWidgets[0].participants.length, 1);
+  assert.equal(state.streamWidgets[0].participants.length, 2);
   assert.equal(state.streamWidgets[0].participants[0].user, 'Первый');
   assert.equal(state.alerts.length, 0);
   await vm.runInContext('syncDonationAlerts()', state);
-  assert.equal(state.streamWidgets[0].participants.length, 1);
+  assert.equal(state.streamWidgets[0].participants.length, 2);
   state.rows.unshift({ id: 'live', username: 'Новый', created_at: '2026-10-09T18:00:00Z' });
   await vm.runInContext('syncDonationAlerts()', state);
-  assert.equal(state.streamWidgets[0].participants.length, 2);
+  assert.equal(state.streamWidgets[0].participants.length, 3);
   assert.equal(state.alerts.length, 1);
+});
+
+test('renames and individual removals survive replay and reload', async () => {
+  const state = harness();
+  state.rows = [
+    { id: 'shared', username: 'Зритель', created_at: '2026-10-06T18:00:00Z' },
+    { id: 'second', username: 'Зритель', created_at: '2026-10-06T18:01:00Z' },
+  ];
+  await vm.runInContext('syncDonationAlerts()', state);
+  vm.runInContext(`
+    registerDonationGiveawayDonor({ id: 'shared', username: 'Зритель', source: 'donatepay' });
+    const [first, second] = streamWidgets[0].participants;
+    changeDonationGiveawayParticipant({ id: 'october', key: first.key, nickname: 'Новый ник' });
+    changeDonationGiveawayParticipant({ id: 'october', key: second.key, nickname: null });
+    streamWidgets = JSON.parse(JSON.stringify(streamWidgets)).map(normalizeDonationGiveawayWidget);
+  `, state);
+  await vm.runInContext('syncDonationAlerts()', state);
+  vm.runInContext("registerDonationGiveawayDonor({ id: 'shared', username: 'Зритель', source: 'donatepay' })", state);
+  assert.deepEqual(Array.from(state.streamWidgets[0].participants, p => p.user), ['Новый ник', 'Зритель']);
+});
+
+test('legacy rows can be removed before their payment IDs are recovered', async () => {
+  const state = harness();
+  vm.runInContext(`
+    streamWidgets[0] = normalizeDonationGiveawayWidget({
+      ...streamWidgets[0], participants: [{ user: 'Старый ник', joinedAt: '2026-10-06T18:01:00Z' }],
+    });
+    changeDonationGiveawayParticipant({ id: 'october', key: 'старый ник', nickname: null });
+  `, state);
+  state.rows = [
+    { id: 'new', username: 'Старый ник', created_at: '2026-10-06T18:02:00Z' },
+    { id: 'old', username: 'Старый ник', created_at: '2026-10-06T18:00:00Z' },
+  ];
+  await vm.runInContext('syncDonationAlerts()', state);
+  assert.equal(state.streamWidgets[0].participants.length, 1);
+  assert.match(state.streamWidgets[0].participants[0].donationRef, /"new"/);
+});
+
+test('DonatePay restores successful transactions without playing alerts and deduplicates socket delivery', async () => {
+  const state = harness();
+  const history = [
+    { id: 10, status: 'success', sum: 100, vars: '{"name":"Зритель"}', created_at: '2026-10-06 18:00:00' },
+    { id: 11, status: 'cancel', sum: 100, name: 'Отмена', created_at: '2026-10-06 18:01:00' },
+  ];
+  const donatePay = vm.createContext({
+    require, module: {}, console, URLSearchParams, AbortSignal,
+    fetch: async () => ({ ok: true, json: async () => ({ data: history }) }),
+    onHistory: (donation) => state.registerDonationGiveawayDonor(donation, { fromHistory: true }),
+    onLive: (donation) => {
+      state.alerts.push(donation);
+      state.registerDonationGiveawayDonor(donation);
+    },
+  });
+  const donatePaySource = fs.readFileSync(path.join(__dirname, '../src/donatepay.js'), 'utf8');
+  vm.runInContext(donatePaySource, donatePay);
+  await vm.runInContext(`
+    config.apiKey = 'test';
+    onDonationHistory = onHistory;
+    onDonation = onLive;
+    primeSeen();
+  `, donatePay);
+  assert.equal(state.alerts.length, 0);
+  vm.runInContext(`
+    handleDonation({ id: 500, transaction_id: 10, name: 'Зритель', sum: 100 });
+    handleDonation({ id: 501, transaction_id: 12, name: 'Зритель', sum: 100 });
+  `, donatePay);
+  assert.deepEqual(Array.from(state.streamWidgets[0].participants, p => p.user), ['Зритель', 'Зритель']);
+  assert.deepEqual(state.alerts.map((donation) => donation.id), ['12']);
 });
 
 test('live donation, manual entry, pause, hidden collection and persisted roster', () => {
