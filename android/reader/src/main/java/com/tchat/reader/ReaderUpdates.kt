@@ -37,7 +37,7 @@ import org.json.JSONArray
 
 private const val REPO = "Turrygpt/TChat"
 private const val MAX_APK = 128L * 1024 * 1024
-private val stableVersion = Regex("""reader-v(\d{1,6}\.\d{1,6}(?:\.\d{1,6})?)""")
+private val stableVersion = Regex("""reader-next-v(\d{1,6}\.\d{1,6}\.\d{1,6})""")
 
 internal data class ReaderRelease(val version: String, val url: String, val bytes: Long, val digest: String?) {
     val versionOrder = version.split('.').map(String::toLong).let { it[0] * 1_000_000_000_000L + it[1] * 1_000_000L + it.getOrElse(2) { 0L } }

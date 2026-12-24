@@ -186,7 +186,7 @@ class MobileReaderTest {
         server.enqueue(MockResponse().setBody("""{"data":[${donation(2)},${donation(1)}]}"""))
         server.start()
         val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
-        val account = DonationAccount(context,scope,Uri.parse("tchat-reader://donations/return"),server.url("/api/v1/alerts/donations").toUrl())
+        val account = DonationAccount(context,scope,readerDonationReturnUri,server.url("/api/v1/alerts/donations").toUrl())
         val opened = CompletableDeferred<Uri>()
         val http = OkHttpClient()
         try {
@@ -199,7 +199,7 @@ class MobileReaderTest {
                 val callback = url.getQueryParameter("redirect_uri")!!
                 val state = url.getQueryParameter("state")!!
                 val page = http.newCall(Request.Builder().url(callback).build()).execute().use { it.body!!.string() }
-                assertTrue(page.contains("tchat-reader://donations/return"))
+                assertTrue(page.contains(readerDonationReturnUri.toString()))
                 fun deliver(s: String): Int {
                     val body = FormBody.Builder().add("access_token","fixture-read-only").add("state",s).build()
                     return http.newCall(Request.Builder().url(callback).post(body).build()).execute().use { it.code }
@@ -226,8 +226,10 @@ class MobileReaderTest {
             .put("assets",JSONArray().put(JSONObject().put("name","TChat-Reader-$version.apk").put("size",1234)
                 .put("browser_download_url","https://github.com/Turrygpt/TChat/releases/download/$tag/TChat-Reader-$version.apk")
                 .put("state","uploaded")))
-        val page = JSONArray().put(entry("v10.0","10.0")).put(entry("reader-v1.10","1.10")).put(entry("reader-v1.9","1.9"))
-            .put(entry("reader-v2.0","2.0",true)).put(entry("reader-v3.0","3.0").put("draft",true))
-        assertEquals(listOf("1.9","1.10"),readerReleases(page).sortedBy { it.versionOrder }.map { it.version })
+        val page = JSONArray().put(entry("v10.0","10.0")).put(entry("reader-v1.6","1.6"))
+            .put(entry("reader-v9.0.0","9.0.0")).put(entry("reader-next-v1.10.0","1.10.0"))
+            .put(entry("reader-next-v1.9.0","1.9.0")).put(entry("reader-next-v2.0.0","2.0.0",true))
+            .put(entry("reader-next-v3.0.0","3.0.0").put("draft",true))
+        assertEquals(listOf("1.9.0","1.10.0"),readerReleases(page).sortedBy { it.versionOrder }.map { it.version })
     }
 }

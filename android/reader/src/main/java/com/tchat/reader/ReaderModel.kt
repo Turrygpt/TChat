@@ -41,6 +41,7 @@ internal enum class Source(val label: String, val platform: ChatPlatform? = null
 }
 
 internal const val HIGHLIGHT_DURATION_MS = 30_000L
+internal val readerDonationReturnUri: Uri = Uri.parse("${BuildConfig.APPLICATION_ID}://donations/return")
 internal data class ReaderChannel(val source: Source, val address: String = "")
 internal data class FeedItem(val source: Source, val message: ChatMessage, val arrival: Long = 0, val highlightUntil: Long = 0,
     val channel: String = "")
@@ -132,7 +133,7 @@ internal class ReaderModel(application: Application) : AndroidViewModel(applicat
         messages = prefs.getStringSet("chatHiddenMessages", null).orEmpty().toSet(),
     ))
         private set
-    val donationAlerts = DonationAccount(application, viewModelScope, returnUri = Uri.parse("tchat-reader://donations/return"))
+    val donationAlerts = DonationAccount(application, viewModelScope, returnUri = readerDonationReturnUri)
     val clientId: String get() = prefs.getString("donationClientId", null).orEmpty().ifBlank { BuildConfig.DONATION_CLIENT_ID }
 
     fun updateFilters(next: ChatFilters) {
